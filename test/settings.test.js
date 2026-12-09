@@ -1,0 +1,79 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { loadSettings, saveSettings } from '../src/settings.js'
+
+const fakeStorage = (initial = {}) => {
+  const data = { ...initial }
+  return {
+    getItem: (key) => (key in data ? data[key] : null),
+    setItem: (key, value) => { data[key] = String(value) },
+  }
+}
+
+test('settings round-trip', () => {
+  const storage = fakeStorage()
+  saveSettings(storage, { maxes: { 'Bench Press': '102.5' }, program: 'stupid' })
+  assert.deepEqual(loadSettings(storage), { maxes: { 'Bench Press': '102.5' }, program: 'stupid' })
+})
+
+test('nothing saved gives empty settings', () => {
+  assert.deepEqual(loadSettings(fakeStorage()), {})
+})
+
+test('corrupt saved data gives empty settings', () => {
+  assert.deepEqual(loadSettings(fakeStorage({ 'wo-planner': '{not json' })), {})
+  assert.deepEqual(loadSettings(fakeStorage({ 'wo-planner': '42' })), {})
+})
+
+test('unexpected field types are dropped', () => {
+  const storage = fakeStorage({ 'wo-planner': JSON.stringify({ maxes: 5, program: 'a', extra: 1 }) })
+  assert.deepEqual(loadSettings(storage), { program: 'a' })
+})
+
+test('unavailable storage never throws', () => {
+  const broken = {
+    getItem: () => { throw new Error('denied') },
+    setItem: () => { throw new Error('denied') },
+  }
+  assert.deepEqual(loadSettings(broken), {})
+  assert.doesNotThrow(() => saveSettings(broken, { program: 'a' }))
+})
+
+test('full control and lift choices round-trip', () => {
+  const storage = fakeStorage()
+  const settings = {
+    maxes: { OHP: '60' },
+    program: 'bench_3x_basic',
+    fullControl: true,
+    choices: { bench_3x_basic: { 'Main Lift': { option: 'OHP' }, 'Accessory 1': { custom: 'Dips' } } },
+  }
+  saveSettings(storage, settings)
+  assert.deepEqual(loadSettings(storage), settings)
+})
+
+test('malformed choices are dropped', () => {
+  const storage = fakeStorage({
+    'wo-planner': JSON.stringify({
+      fullControl: 'yes',
+      choices: { a: { Lift: { option: 5 }, Other: { option: 'X' } }, b: 'nope' },
+    }),
+  })
+  assert.deepEqual(loadSettings(storage), { choices: { a: { Other: { option: 'X' } } } })
+})
+
+test('malformed maxes are dropped', () => {
+  const storage = fakeStorage({
+    'wo-planner': JSON.stringify({ maxes: { OHP: '60', Squat: 100, Dips: null } }),
+  })
+  assert.deepEqual(loadSettings(storage), { maxes: { OHP: '60' } })
+})
+
+test('rounding round-trips, and an unknown strategy is dropped', () => {
+  const storage = fakeStorage()
+  saveSettings(storage, { rounding: 'floor' })
+  assert.deepEqual(loadSettings(storage), { rounding: 'floor' })
+  assert.deepEqual(
+    loadSettings(fakeStorage({ 'wo-planner': JSON.stringify({ rounding: 'nearest' }) })),
+    {},
+  )
+})

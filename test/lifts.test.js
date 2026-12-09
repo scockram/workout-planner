@@ -1,0 +1,96 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { parse } from '../src/parse.js'
+import {
+  defaultChoice, resolveChoice, liftName, shownLifts, displayNames, maxLabels, liftRows, maxesByLabel,
+} from '../src/lifts.js'
+
+const main = { label: 'Main Lift', options: ['Bench Press', 'OHP'], custom: true, primary: true }
+const curl = { label: 'Accessory 1', options: ['Barbell Curl'] }
+const program = { lifts: [main, curl], days: [] }
+
+test('the default choice is the first option', () => {
+  assert.deepEqual(defaultChoice(main), { option: 'Bench Press' })
+})
+
+test('a valid choice is kept', () => {
+  assert.deepEqual(resolveChoice(main, { option: 'OHP' }), { option: 'OHP' })
+  assert.deepEqual(resolveChoice(main, { custom: 'Floor Press' }), { custom: 'Floor Press' })
+})
+
+test('a stale or missing choice falls back to the default', () => {
+  assert.deepEqual(resolveChoice(main, { option: 'Squat' }), { option: 'Bench Press' })
+  assert.deepEqual(resolveChoice(main, undefined), { option: 'Bench Press' })
+})
+
+test('custom is ignored for a lift that does not offer it', () => {
+  assert.deepEqual(resolveChoice(curl, { custom: 'x' }), { option: 'Barbell Curl' })
+})
+
+test('lift names', () => {
+  assert.equal(liftName(main, { option: 'OHP' }), 'OHP')
+  assert.equal(liftName(main, { custom: '  Floor Press ' }), 'Floor Press')
+  assert.equal(liftName(main, { custom: '   ' }), 'Main Lift')
+})
+
+test('only primary lifts are shown unless full control is on', () => {
+  assert.deepEqual(shownLifts(program, false), [main])
+  assert.deepEqual(shownLifts(program, true), [main, curl])
+})
+
+test('display names map each label to its chosen name', () => {
+  const names = displayNames(program, { 'Main Lift': { option: 'OHP' } })
+  assert.equal(names.get('Main Lift'), 'OHP')
+  assert.equal(names.get('Accessory 1'), 'Barbell Curl')
+})
+
+const lines = (...l) => l.join('\n')
+const withPercents = parse(lines(
+  'Main Lift*: Bench Press, OHP',
+  'Accessory 1: Curl',
+  'Accessory 2: Dips',
+  '---',
+  'Day 1: Week 1',
+  'Main Lift: 5x5 75%',
+  'Accessory 1: 4x12',
+  'Accessory 2: 3x10 50%',
+  'Undeclared: 3x5 60%',
+  'Plain: 3x5',
+))
+
+test('only lifts with percentages need a max', () => {
+  assert.deepEqual([...maxLabels(withPercents)], ['Main Lift', 'Accessory 2', 'Undeclared'])
+})
+
+test('rows: shown declared lifts, then undeclared lifts that need a max', () => {
+  assert.deepEqual(
+    liftRows(withPercents, false).map((r) => [r.label, !!r.lift, r.needsMax]),
+    [['Main Lift', true, true], ['Undeclared', false, true]],
+  )
+  assert.deepEqual(
+    liftRows(withPercents, true).map((r) => [r.label, !!r.lift, r.needsMax]),
+    [
+      ['Main Lift', true, true],
+      ['Accessory 1', true, false],
+      ['Accessory 2', true, true],
+      ['Undeclared', false, true],
+    ],
+  )
+})
+
+test('maxes are looked up by chosen lift name, and passed on by label', () => {
+  const names = displayNames(withPercents, { 'Main Lift': { option: 'OHP' } })
+  const maxes = { 'Bench Press': '100', OHP: '60', Dips: '20', Undeclared: ' 80 ' }
+  assert.deepEqual(maxesByLabel(withPercents, names, maxes), {
+    'Main Lift': 60,
+    'Accessory 2': 20,
+    Undeclared: 80,
+  })
+})
+
+test('blank or invalid maxes are left out', () => {
+  const names = displayNames(withPercents, {})
+  assert.deepEqual(maxesByLabel(withPercents, names, { 'Bench Press': '', Dips: 'abc', Undeclared: '0' }), {
+    Undeclared: 0,
+  })
+})
