@@ -1,41 +1,32 @@
 # Program DSL and Plan model
 
-The app takes a **program** written in a small text DSL, plus a **max** for each lift that uses percentages, and produces a **plan**: every week, day, and set with the weight to lift.
+The app takes one or more **programs** written in a small text DSL, a **layout** that puts each program day on a day of the training week, and a **max** for each lift that uses percentages. From these it produces a **plan**: every week, day, and set with the weight to lift.
 
 ```
 text ──parse──▶ Program (day → week, as authored)
                    │
-                   └──plan(program, maxes)──▶ Plan (week → day, with weights)
+                   └──plan(selected programs + layouts, maxes)──▶ Plan (week → real day, with weights)
 ```
 
-The Program shape mirrors how the file is written. The Plan shape mirrors how the lifter trains. `plan` does the transpose.
+The Program shape mirrors how the file is written. The Plan shape mirrors how the lifter trains. `plan` does the transpose, and merges the selected programs into one week.
 
 ## Program files
 
 Programs live in `src/programs/`, one file each, with the extension `.program`. The file is DSL text and nothing else.
 
-- **Id** is the filename without the extension: `bench_3x_basic.program` has the id `bench_3x_basic`.
-- **Name** is what the user sees. It comes from the `Name:` line in the front matter, and falls back to the id when there is none.
+- **File names** are a three-digit number, `_`, and a slug: `001_bench_3x_basic.program`.
+- **Id** is the number, as text: `001`. It is the program's identity everywhere, in saved settings and links, so the slug is only for people reading the folder: renaming it breaks nothing. A number is never reused, even after its program is deleted. Programs are never listed by number.
+- **Name** is what the user sees. It comes from the `Name:` line in the front matter, and falls back to the slug when there is none.
 - **Adding a program** means dropping a file in the folder. There is no list to update.
-- **Loading** is in `src/programs/index.ts`, which bundles every `*.program` file as raw text with Vite's glob import:
-
-  ```js
-  export const programs = Object.fromEntries(
-    Object.entries(
-      import.meta.glob('./*.program', { query: '?raw', import: 'default', eager: true }),
-    ).map(([path, text]) => [path.slice(2, -'.program'.length), text]),
-  )
-  ```
-
-  `programs` is `{ [id]: text }`.
-- **Using one** from `main.ts`: `parse(programs.bench_3x_basic)`. Parsing happens at runtime, so a syntax error surfaces with its line number in the page.
+- **Loading** is in `src/programs/index.ts`, which bundles every `*.program` file as raw text with Vite's glob import, and hands the files to `programFiles(files)` in `src/programFiles.ts`. That returns `{ [id]: { slug, text } }`, and throws if a file name does not start with three digits and `_`, or two files share a number: the app does not start until the folder is fixed.
+- **Using one** from `main.ts`: `parse(programs['001'].text)`. Parsing happens at runtime, so a syntax error surfaces with its line number in the page.
 - The parser, `src/parse.ts`, knows nothing about files. It takes text and returns a Program. Tests read `.program` files straight from disk.
 
-`bench_3x_basic.program` is the example below, and the parser's main fixture.
+`001_bench_3x_basic.program` is the example below, and the parser's main fixture.
 
 ## DSL
 
-### Example (`src/programs/bench_3x_basic.program`)
+### Example (`src/programs/001_bench_3x_basic.program`)
 
 ```
 # 4 week block
@@ -115,6 +106,7 @@ action   := "success" ":" name        # name is one of the actions below, e.g. s
 - `Day` and `Week` are case-insensitive: `day 1: week 1-4` is valid. A line is a header when it starts with the whole word `Day`, so a label like `Daylight Press` is still a label.
 - Day and week are numbers. `Day 1` is day `1`. Non-numeric day names are a parse error.
 - Sections merge by day number. A second `Day 3:` header adds weeks to the existing Day 3.
+- A program has at most 7 days, so it fits in a week. An eighth day is an error on its first header.
 - Order in the file does not matter. Days and weeks are sorted numerically in the output.
 - A day may have gaps in its weeks. A missing week is not an error.
 
@@ -164,26 +156,54 @@ Examples:
 - `plan` ignores `lifts`. Lift names are applied by the UI, which looks each placeholder label up in the user's choices.
 - Broadcast entries are expanded. Downstream code never sees the 1-entry shorthand.
 - Days and weeks are sorted numerically.
+- A program's **length** is its highest week number. A program whose weeks are 1, 2 and 4 is 4 weeks long.
+
+## Combining programs
+
+The user can select several programs at once, for example Bench 3x Basic (3 days) and Deadlift 1x (1 day). Together they train 4 program days a week.
+
+- **Selected programs must all have the same length.** Two programs with different lengths cannot be combined: the UI prevents it, and `plan` throws if asked.
+- **Order.** The selected programs are ordered as in the program list (see UI): by length, then by name. That order decides the starting layout and the order of lines within a real day.
+- **Lift identity.** A lift belongs to its program. Where one string is needed, it is written `id:label`, e.g. `deadlift_1x_basic:Accessory`. Two programs can each have an `Accessory` line, and their choices, maxes passed to `plan`, results and actions never mix. Maxes the user types are still stored by lift *name* (see UI), so two programs that both train Bench Press share its max.
+- **Program days and real days.** A *program day* is a `Day n` from a program file. A *real day* is a day of the training week, numbered 1 to 7. They are not tied to the calendar: Day 1 is whatever day the lifter starts the week on.
+
+### Layout
+
+A **layout** puts each day of one program on a real day: `{ [programDay]: realDay }`, e.g. `{ 1: 1, 2: 3, 3: 5 }` for real days 1, 3 and 5.
+
+- Every program day is on exactly one real day. There are no unplaced days.
+- Any number of program days can share a real day, from the same program or different ones.
+- Days can be in any order: Day 3 can come before Day 1 in the week.
+- The **compact** layout is the starting point: a program's nth day (by position, not by its number) goes on real day n. Bench 3x Basic and Deadlift 1x start as real day 1: Bench Day 1 and Deadlift Day 1; real day 2: Bench Day 2; real day 3: Bench Day 3.
+- Each program's layout is stored by its id and kept when the program is unselected, so selecting it again restores it. A program with no saved layout, or whose saved layout no longer fits it (a day missing, an extra day, a real day outside 1–7), uses the compact layout.
+- `src/layout.ts` owns this: `compactLayout(program)`, `resolveLayout(program, saved)` (the saved layout if it fits, otherwise compact), and `programLength(program)`.
 
 ## Plan model (planner output)
 
 ```js
+/** @typedef {{ id: string, program: Program, layout: Layout }} SelectedProgram */
+/** @typedef {Record<number, number>} Layout */  // program day -> real day
 /** @typedef {Block & { weight?: number, key?: string }} PlannedBlock */
-/** @typedef {{ label: string, blocks: PlannedBlock[] }} PlannedLine */
-/** @typedef {{ day: number, lines: PlannedLine[] }} PlannedDay */
+/** @typedef {{ program: string, programDay: number, label: string, blocks: PlannedBlock[] }} PlannedLine */
+/** @typedef {{ day: number, lines: PlannedLine[] }} PlannedDay */  // day is the real day, 1–7
 /** @typedef {{ week: number, days: PlannedDay[] }} PlannedWeek */
 /** @typedef {{ weeks: PlannedWeek[] }} Plan */
 ```
 
-- `maxes` maps a line's label (the placeholder, e.g. `Main Lift`) to that lift's max, as a number: `plan(program, { 'Main Lift': 200 })`.
-- `weight = maxes[label] * percent / 100`. Multiply before dividing to limit float noise.
-- `plan(program, maxes, rounding, results)` takes an optional third argument, a rounding strategy. With none, weights are the raw result. See Rounding.
-- `results` is the optional fourth argument: the reps the user recorded for AMRAPs, `{ [key]: reps }`. The **key** of an AMRAP is `week.day.label.index`, where `index` is the block's position in its line as written (`resultKey` in `src/plan.ts`). Every planned AMRAP block carries its `key`.
-- `plan` walks the blocks in training order (week, then day, then line order). An AMRAP whose recorded reps are at least its target and that has an action runs the action, which changes what follows. The weight uses the lift's max as changed by earlier actions, before rounding. With no `results`, nothing changes.
+- `plan(selected, maxes, rounding, results)`. `selected` is the selected programs in order, each with its id, parsed program, and a complete layout (see Layout).
+- A planned line carries the program's `id`, the `programDay` it came from, and its `label`. Together they identify a line within a real day, since one real day can hold two days of the same program.
+- `maxes` maps `id:label` to that lift's max, as a number: `plan(selected, { '001:Main Lift': 200 })`.
+- `weight = max * percent / 100`. Multiply before dividing to limit float noise.
+- `rounding` is optional, a rounding strategy. With none, weights are the raw result. See Rounding.
+- `results` is optional: the reps the user recorded for AMRAPs, by program id, then by key: `{ [id]: { [key]: reps } }`. The **key** of an AMRAP is `week.day.label.index`, using the program's own day number, where `index` is the block's position in its line as written (`resultKey` in `src/plan.ts`). Every planned AMRAP block carries its `key`. Keys do not depend on the layout, so moving a day keeps its recorded results.
+- `plan` walks the blocks in **training order**: week, then real day, then program order, then program day, then line order. An AMRAP whose recorded reps are at least its target and that has an action runs the action, which changes what follows in training order. The weight uses the lift's max as changed by earlier actions, before rounding. With no `results`, nothing changes. Moving days in the layout can change which blocks come after an action.
+- An action changes only its own lift (`id:label`). An `increase-max` in one program does not raise a lift in another, even one with the same name.
 - With `smart`, one block can become two planned blocks with the same `reps`, `percent` and other fields but different `sets` and `weight`, lightest first. The plan then has more blocks than the program.
 - Blocks without `percent` get no `weight`, and neither do percent blocks whose lift has no entry in `maxes`.
-- Weeks are sorted numerically. Days within a week are sorted numerically.
-- A day with no entry for a week is left out of that week. A week no day defines is not emitted.
+- Weeks are sorted numerically. Real days within a week are sorted numerically. Lines within a real day are in training order.
+- A program day with no entry for a week adds nothing to that week. A real day with nothing on it is left out of that week (a rest day). A week nothing defines is not emitted.
+- `plan` throws if the selected programs have different lengths, or if a layout misses a day or uses a real day outside 1–7.
+- With no programs selected, the plan has no weeks.
 
 ## Rounding
 
@@ -200,27 +220,50 @@ A weight already on a multiple is unchanged by every strategy, and `smart` does 
 
 ## UI
 
-Top to bottom: the plan; a **Show configuration** switch; and the configuration, which is a row with the **Program** and **Rounding** dropdowns, the primary lift rows and the undeclared lift rows, an optional **Show all the options** switch, then the other lift rows, and last a **Dark mode** switch. The plan re-renders on every change. There is no page title.
+Top to bottom: the plan; a **Show configuration** switch; and the configuration. The plan re-renders on every change. There is no page title.
 
-- The **Show configuration** switch shows and hides the configuration, which sits together in one box. They are shown on a first visit, and stay as the user left them after that. The plan is always shown.
-- **Dark mode** is the last item in the configuration box. It starts at the system setting. Ticking or unticking it overrides the system. A choice that matches the system is forgotten, so the page follows the system again.
+The configuration is a box with the three steps of setting up, as an accordion, and below it, outside the box, the options that are not a step:
 
-- The Program dropdown has one option per id in `programs`, showing the program's name, sorted by name. A program with a syntax error shows its id until it is fixed.
-- The **Rounding** dropdown offers Smart (the default, listed first), Closest, Floor and Ceiling, and applies to every weight in the plan. It is labelled with the step, `Rounding (2.5kg)`.
+1. **Program Shape**: the **Programs** picker, then the **week layout**.
+2. **Lift Selection**: what each lift is, grouped by program (see below).
+3. **Initial Maxes**: a max per lift that has percentages, across every selected program (see below).
+
+Below the box: the **Rounding** dropdown, **Export**, and the **Dark mode** switch.
+
+- The **Show configuration** switch shows and hides the configuration: the box and the options below it together. They are shown on a first visit, and stay as the user left them after that. The plan is always shown.
+- **On a phone the steps page like the weeks** instead of being an accordion: previous and next buttons around the step's name, and only that step's body below, with no headers or summaries. It starts at the first step; which step is shown is not remembered.
+- **The accordion** (wide screens) has one step open at a time: opening one closes the others, and opening the open one closes it. Every step is closed on load; which step is open is not remembered. Each step's header shows its name, and closed it also shows a short summary: the selected programs' names; the chosen names of the primary lifts; and, if some max is missing, how many (`2 not set`), otherwise nothing.
+- **Dark mode** starts at the system setting. It starts at the system setting. Ticking or unticking it overrides the system. A choice that matches the system is forgotten, so the page follows the system again.
+
+- The **Programs** picker lists one checkbox per id in `programs`, showing the program's name and its number of days. It is a button that shows the selected names and opens the list. Tapping the button again, tapping outside, or Escape closes it.
+  - On a wide screen the list drops down over the page, below the button.
+  - On a phone the list opens inside the same box as the button, which grows downward and pushes the page down, with a rule between the button and the list. Closed, it is the button again.
+  - The list is grouped by length, shortest first, under headings like `4 weeks` and `1 week`. Within a group, programs are sorted by name.
+  - Once any program is ticked, programs in the other groups are disabled. Unticking the last one enables every group again.
+  - A program with a syntax error shows its slug until it is fixed. It has no length, so it sits in its own group at the end, and can only be selected on its own. Its error is shown in place of the plan.
+  - No programs selected is allowed. The plan area then reads `No program selected.` On a first visit, the first 4-week program in the list is selected (the first program if there is none). The 4 is a stopgap, `DEFAULT_LENGTH` in `src/main.ts`.
+- The **week layout** is a board of seven unnamed boxes, real days 1 to 7 in order: seven columns on a wide screen, seven rows on a phone. Each holds a chip per program day placed on it, showing the program's name and `Day n`, in training order. A chip moves to another real day in two ways:
+  - **Drag** it with a mouse, finger or pen (pointer events; HTML drag and drop does not work on touch). A press that moves less than a few pixels is a tap. While dragging, the chip follows the pointer, the real day under it is highlighted, and the page scrolls when the pointer nears the top or bottom of the screen. Dropping outside a real day, or Escape, puts it back.
+  - **Tap** it to pick it up (it is highlighted, and the real days show as targets), then tap a real day to put it there. Tapping it again puts it down. With a keyboard, Enter on a chip picks it up, and each box can then be tabbed to (read out as `Day n of the week`) and chosen with Enter.
+  - A **Reset** button below the board puts every selected program back to the compact layout. The week layout is hidden when no program is selected.
+- The **Rounding** dropdown offers Smart, Closest (the default), Floor and Ceiling, and applies to every weight in the plan. It is labelled with the step, `Rounding (2.5kg)`.
+- **Lift rows are grouped by program**, in program order. With more than one program selected, each group opens with the program's name. Only lifts declared in the front matter have a row: primary lifts, then, with Show all the options, the others. With nothing to choose, the step reads `Nothing to choose.`
 - **Lift dropdowns** come from the program's front matter. Each lists the lift's options, plus `Custom…`. Choosing `Custom…` shows a text box. A blank custom name falls back to the placeholder label.
-- **Maxes are per lift.** Only lifts that have percentages need one, so a lift row has a **Max (kg)** input only if some block of that lift has a percent. Lifts without percentages (like `Accessory 1`) have none.
-- A max belongs to the chosen lift's *name*, not the placeholder: it is stored under `Bench Press`, so switching `Main Lift` to `OHP` shows OHP's max, and switching back restores the bench max. Maxes are shared across programs. A blank custom name uses the placeholder label as the name.
-- A label with percentages but no front matter entry (e.g. `stupid.program`) still gets a row, with just its label and a max input.
-- By default only primary lifts get a dropdown. Turning on **Show all the options** shows a row for every other lift too, below the switch. The switch appears only when the program has non-primary lifts. Lifts whose row is hidden keep their choice, and the plan always uses every lift's choice. A hidden lift's max can't be edited, so a percent lift that has never been given a max shows no weights until Show all the options is turned on.
+- **Maxes are per lift name**, not per program. Only lifts that have percentages need one; lifts without (like `Accessory 1`) have none. The Initial Maxes step has one row per name, labelled with it, with a number input in kg, in program order and then order of appearance. Two programs using the same lift share one row. With no lift needing a max, the step reads `No lift needs a max.`
+- A max belongs to the chosen lift's *name*, not the placeholder: it is stored under `Bench Press`, so switching `Main Lift` to `OHP` shows OHP's max, and switching back restores the bench max. A blank custom name uses the placeholder label as the name.
+- A label with percentages but no front matter entry (e.g. `004_stupid.program`) still gets a max row, under its label.
+- By default only primary lifts get a dropdown. Turning on **Show all the options** (above the lift rows) shows a row for every other lift too, after that program's primary lifts, in the same group. The switch appears only when the program has non-primary lifts. Lifts whose row is hidden keep their choice, and the plan always uses every lift's choice. Every max is always editable, whatever is shown in Lift Selection.
 - Choices live in `src/lifts.ts`. A saved choice that is no longer valid for the program falls back to the lift's first option.
-- Everything is remembered in `localStorage` under the key `wo-planner`, and restored on load (`src/settings.ts`): program (by id), rounding, show all the options, whether the configuration is shown, theme, each program's lift choices, the maxes by lift name, each program's AMRAP results by key, and each program's selected week on a phone. A saved program that no longer exists falls back to the first one in the dropdown. If storage is unavailable or holds junk, the app starts empty.
+- Everything is remembered in `localStorage` under the key `wo-planner`, and restored on load (`src/settings.ts`): the selected programs (by id), rounding, show all the options, whether the configuration is shown, theme, each program's layout, each program's lift choices, the maxes by lift name, each program's AMRAP results by key, and the selected week on a phone. A saved program that no longer exists is dropped. If the saved programs no longer share a length (a file changed), those that match the first one's length are kept. If storage is unavailable or holds junk, the app starts empty.
+- **Export** is a button after Rounding, below the box. It makes a link to this page carrying the setup (see Sharing a setup). On a phone that can share, it opens the share sheet. Otherwise it copies the link, and `Link copied` shows beside the button for two seconds; where copying is not possible, the link shows in a read-only box below the button, selected.
+- Saved settings are never migrated. When their shape changes, old data that no longer fits is dropped, and the user starts over for those settings.
 - The plan shows as soon as a program is selected. A lift with no max shows its sets and reps without weights.
 - A block's note is shown in brackets after its sets and reps: `6x3 (EMOM) 60kg`.
 - Weights are shown exactly as `plan` returns them. The UI does no rounding or other logic of its own.
-- The whole plan is one table. Lift runs down the left, and each week is a column headed `Week 1`, `Week 2`, …. Days and weeks are in numeric order.
-- Each day opens with a full-width heading row, `Day 1`, followed by its lifts. A row is one lift on one day, and the Lift cell shows the chosen name, once, not in every cell.
-- On a phone (640px wide or less) the plan shows one week at a time. Above the table, a row reads `‹  Week 2  ›`, and the buttons step to the previous and next week, disabled at the first and last. The table fills the width and has no header row, since the week is named above it. Day headings and lifts are as on a wide screen, with that week's column only. The selected week starts at the first, and is remembered for each program. A saved week past the end falls back to the last. On wider screens there are no buttons and every week shows.
-- A day's lifts are listed in order of first appearance across its weeks.
+- The whole plan is one table. Lift runs down the left, and each week is a column headed `Week 1`, `Week 2`, …. Real days and weeks are in order.
+- Each real day with something on it opens with a full-width heading row, `Day 1`, followed by its lifts. Rest days have no heading, and are not counted: the real days used anywhere in the plan are numbered 1, 2, 3… in order, so real days 1, 3 and 5 show as `Day 1`, `Day 2`, `Day 3`. The numbers are the same in every week, and on a phone, even for a week that skips one of those days. A row is one line of one program day on that real day (program, program day and label), and the Lift cell shows the chosen name, once, not in every cell.
+- On a phone (640px wide or less) the plan shows one week at a time. Above the table, a row reads `‹  Week 2  ›`, and the buttons step to the previous and next week, disabled at the first and last. The table fills the width and has no header row, since the week is named above it. Day headings and lifts are as on a wide screen, with that week's column only. The selected week starts at the first, and is remembered, one for the whole app. A saved week past the end falls back to the last. On wider screens there are no buttons and every week shows.
+- A real day's rows are in training order: program order, then program day, then each program day's lines in order of first appearance across its weeks.
 - A cell holds that lift's blocks for that week, one per line: `4x3 160kg` then `3x6 150kg`. They are plain lines, not a nested table.
 - Weights are always kg. Percentages are not shown.
 - A block reads `<sets>x<reps>`, with a `+` for AMRAP, followed by ` <weight>kg` when it has a weight: `5x5 150kg`, `1x9+ 160kg`, `4x12`. A single set is not shortened.
@@ -231,27 +274,27 @@ Top to bottom: the plan; a **Show configuration** switch; and the configuration,
 - A lift with nothing in a week leaves that cell empty.
 - A syntax error in the chosen program is shown in place of the plan, with its line number.
 
-### Plan for the example (week 1 and week 4, `{ 'Main Lift': 200 }`)
+### Plan for the example (week 1 and week 4, compact layout, `{ '001:Main Lift': 200 }`)
 
 ```js
 {
   weeks: [
     { week: 1, days: [
       { day: 1, lines: [
-        { label: "Main Lift", blocks: [
+        { program: "001", programDay: 1, label: "Main Lift", blocks: [
           { sets: 5, reps: 5, percent: 75, weight: 150 } ] },
-        { label: "Accessory 1", blocks: [
+        { program: "001", programDay: 1, label: "Accessory 1", blocks: [
           { sets: 4, reps: 12 } ] },
       ]},
       { day: 2, lines: [
-        { label: "Main Lift", blocks: [
+        { program: "001", programDay: 2, label: "Main Lift", blocks: [
           { sets: 1, reps: 8, percent: 50, weight: 100 },
           { sets: 1, reps: 6, percent: 60, weight: 120 },
           { sets: 2, reps: 4, percent: 70, weight: 140 },
           { sets: 2, reps: 3, percent: 80, weight: 160 } ] },
       ]},
       { day: 3, lines: [
-        { label: "Main Lift", blocks: [
+        { program: "001", programDay: 3, label: "Main Lift", blocks: [
           { sets: 1, reps: 9, percent: 80, weight: 160, amrap: true, onSuccess: "increase-max", key: "1.3.Main Lift.0" } ] },
       ]},
     ]},
@@ -260,10 +303,33 @@ Top to bottom: the plan; a **Show configuration** switch; and the configuration,
       { day: 1, lines: [ /* … */ ] },
       { day: 2, lines: [ /* … */ ] },
       { day: 3, lines: [
-        { label: "Main Lift", blocks: [
+        { program: "001", programDay: 3, label: "Main Lift", blocks: [
           { sets: 1, reps: 5, percent: 85, weight: 170, amrap: true, onSuccess: "increase-max", key: "4.3.Main Lift.0" } ] },
       ]},
     ]},
   ],
 }
 ```
+
+## Sharing a setup
+
+A link carries a setup: the selected programs, their layouts and lift choices, and the rounding. It does not carry maxes, AMRAP results or anything else; whoever opens it keeps their own. Links are made and read by `src/share.ts` (`toLink`, `fromLink`), and nothing leaves the browser.
+
+The setup is the query string of the page's address:
+
+```
+?s=1f.001-135-1_.003-6-1&c=Hammer+curl
+```
+
+- `s` is the format version (`1`), then the rounding as one letter (`s`mart, `c`losest, `f`loor, ceiling `u`p), left out when it is the default, then each selected program after a `.`.
+- A program is its id, `-`, the real day of each of its days in order (one digit each, 1-7), then `-` and its lift choices, left out when every choice is the default.
+- Lift choices are one character per declared lift, in front matter order: the option's index in base 36 (`0`-`9`, then `a`-`z`), or `_` for a custom name. Trailing `0`s are left out.
+- `c` is repeated, once per `_`, in order: the custom names.
+- The example: Floor rounding; program 001 on real days 1, 3 and 5, its first lift on option 1 and its second a custom name, `Hammer curl`; program 003 on real day 6, its lift on option 1.
+
+Opening a link:
+
+- `fromLink` refuses a link with another version (`This link is from another version of the app, and can't be opened.`), one it can't read, or one whose programs are missing, broken, not of one length, or whose layouts don't fit them (`This link can't be opened.`). A choice index the lift doesn't have falls back to the default, as saved choices do. The message shows in a bar above the plan, with an **OK** button.
+- A good link with nothing saved yet (a first visit) is used straight away. Otherwise the bar asks first: `This link has a setup for Bench 3x Basic, Deadlift 1x. Using it replaces your programs, their layout and lift choices, and the rounding.` with **Use it** and **Keep mine**.
+- Using it replaces the selected programs, their layouts and choices, and the rounding, and is saved. If a lift then has no max, the configuration opens on Initial Maxes.
+- Either way the query string is removed from the address, so a reload does not ask again.

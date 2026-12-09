@@ -1,11 +1,15 @@
 import { programs } from './programs/index.ts'
 import { parse } from './parse.ts'
-import { plan } from './plan.ts'
+import { liftKey, plan } from './plan.ts'
+import { compactLayout, programLength, resolveLayout } from './layout.ts'
+import { board, cancelDragging, chipId } from './board.ts'
+import type { Chip } from './board.ts'
 import { DEFAULT_STRATEGY, STEP, strategies } from './rounding.ts'
 import { loadSettings, saveSettings } from './settings.ts'
-import { displayNames, liftName, liftRows, maxesByLabel, resolveChoice } from './lifts.ts'
-import type { Choice, PlannedBlock, PlannedWeek, Program, Results, Strategy, Theme } from './types.ts'
-import type { Settings } from './settings.ts'
+import { fromLink, toLink } from './share.ts'
+import type { Setup } from './share.ts'
+import { displayNames, liftName, liftRows, maxLabels, maxesByLabel, resolveChoice } from './lifts.ts'
+import type { Choice, Layout, PlannedBlock, PlannedWeek, Program, Results, SelectedProgram, Strategy, Theme } from './types.ts'
 
 // querySelector that throws instead of returning null: the markup is ours, so a miss is a bug.
 function query<T extends Element>(root: ParentNode, selector: string): T {
@@ -14,59 +18,140 @@ function query<T extends Element>(root: ParentNode, selector: string): T {
   return found
 }
 
-// The dropdown shows each program's name, falling back to its id (a broken program shows its id until fixed).
-const programName = (id: string): string => {
-  try {
-    return parse(programs[id]).name ?? id
-  } catch {
-    return id
-  }
+// Every program, parsed once. A program with a syntax error keeps its error, shows its slug, and has no length.
+interface Entry {
+  id: string
+  name: string
+  program?: Program
+  length?: number
+  error?: string
 }
-const programNames = new Map(Object.keys(programs).map((id) => [id, programName(id)]))
-const ids = [...programNames.keys()].sort((a, b) => programNames.get(a)!.localeCompare(programNames.get(b)!))
+const catalog: Entry[] = Object.entries(programs).map(([id, { slug, text }]) => {
+  try {
+    const program = parse(text)
+    return { id, name: program.name ?? slug, program, length: programLength(program) }
+  } catch (error) {
+    return { id, name: slug, error: error instanceof Error ? error.message : String(error) }
+  }
+})
+// The program list order: by length (broken programs last), then by name. Selected programs keep this order.
+const rank = (e: Entry) => e.length ?? Number.MAX_SAFE_INTEGER
+catalog.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name))
+const byId = new Map(catalog.map((e) => [e.id, e]))
+
+// Programs can be combined only if they share a length. A broken program goes alone.
+const combinable = (a: Entry, b: Entry) => a === b || (!a.error && !b.error && a.length === b.length)
+
+// Known ids only, all combinable with the first, in list order.
+function cleanSelection(ids: string[]): string[] {
+  const entries = ids.flatMap((id) => byId.get(id) ?? [])
+  if (entries.length === 0) return []
+  return catalog.filter((e) => entries.includes(e) && combinable(e, entries[0])).map((e) => e.id)
+}
+
+// A first visit starts with the first program of this length, or the first program if there is none. For now.
+const DEFAULT_LENGTH = 4
+const firstVisit = (catalog.find((e) => e.length === DEFAULT_LENGTH) ?? catalog[0])?.id
+
+interface State {
+  programs: string[]
+  layouts: Record<string, Layout>
+  maxes: Record<string, string>
+  rounding: Strategy
+  fullControl: boolean
+  choices: Record<string, Record<string, Choice>>
+  results: Record<string, Results>
+  week: number
+  showSettings: boolean
+  theme?: Theme // undefined follows the system setting
+}
 const saved = loadSettings(localStorage)
-const state: Required<Omit<Settings, 'theme'>> & { theme?: Theme } = {
-  program: saved.program !== undefined && ids.includes(saved.program) ? saved.program : ids[0],
+const state: State = {
+  programs: saved.programs === undefined ? (firstVisit === undefined ? [] : [firstVisit]) : cleanSelection(saved.programs),
+  layouts: saved.layouts ?? {},
   maxes: saved.maxes ?? {},
   rounding: saved.rounding ?? DEFAULT_STRATEGY,
   fullControl: saved.fullControl ?? false,
   choices: saved.choices ?? {},
   results: saved.results ?? {},
-  weeks: saved.weeks ?? {},
+  week: saved.week ?? 0,
   showSettings: saved.showSettings ?? true,
-  theme: saved.theme, // undefined follows the system setting
+  theme: saved.theme,
 }
 const save = () => saveSettings(localStorage, state)
 
+const selectedEntries = () => catalog.filter((e) => state.programs.includes(e.id))
+const layoutOf = (e: Entry & { program: Program }) => resolveLayout(e.program, state.layouts[e.id])
+const parsed = (e: Entry): e is Entry & { program: Program } => e.program !== undefined
+
 const app = query<HTMLElement>(document, '#app')
+// The configuration: the three steps of setting up as an accordion (one open at a time, through the shared
+// name), then the options that are not a step.
+const step = (id: string, title: string, body: string) => `
+  <details class="step" name="step">
+    <summary><span class="step-title" id="${id}-name">${title}</span><span class="step-summary" id="${id}-summary"></span></summary>
+    <div class="step-body">${body}</div>
+  </details>`
 app.innerHTML = `
+  <div class="notice" id="notice" role="status" hidden></div>
   <div id="plan"></div>
   <details id="settings">
     <summary><span class="switch"></span>Show configuration</summary>
-    <div class="panel">
-      <div class="controls">
-        <label>Program <select id="program"></select></label>
-        <label>Rounding (${STEP}kg) <select id="rounding"></select></label>
+    <div class="panel steps-panel">
+      <div class="steps" id="steps">
+        <div id="step-nav"></div>${step('programs', 'Program Shape', `
+        <div class="picker" id="picker">
+          <button type="button" class="picker-button" id="picker-button" aria-expanded="false" aria-controls="picker-list"
+            aria-labelledby="programs-name picker-summary"><span id="picker-summary"></span></button>
+          <div class="picker-panel" id="picker-list" hidden></div>
+        </div>
+        <div class="field week-layout" id="week-layout">
+          <div id="board"></div>
+          <button type="button" class="text-button" id="reset">Reset</button>
+        </div>`)}${step('lifts', 'Lift Selection', `
+        <label class="toggle" id="full-control-label" hidden>
+          <input id="full-control" type="checkbox" role="switch" /><span class="switch"></span>Show all the options
+        </label>
+        <div class="lifts" id="lifts"></div>`)}${step('maxes', 'Initial Maxes', `
+        <div class="maxes" id="maxes"></div>`)}
       </div>
-      <div class="lifts" id="lifts"></div>
-      <label class="toggle" id="full-control-label" hidden>
-        <input id="full-control" type="checkbox" role="switch" /><span class="switch"></span>Show all the options
-      </label>
-      <div class="lifts" id="extra-lifts"></div>
+    </div>
+    <div class="options">
+      <label>Rounding (${STEP}kg) <select id="rounding"></select></label>
+      <div class="export">
+        <div class="export-row">
+          <button type="button" class="button" id="export">Export</button>
+          <span class="export-status" id="export-status" role="status"></span>
+        </div>
+        <input type="text" class="export-link" id="export-link" readonly aria-label="Link to this setup" hidden />
+      </div>
       <label class="toggle"><input id="dark" type="checkbox" role="switch" /><span class="switch"></span>Dark mode</label>
     </div>
   </details>
 `
 
-const programSelect = query<HTMLSelectElement>(app, '#program')
+const picker = query<HTMLElement>(app, '#picker')
+const pickerButton = query<HTMLButtonElement>(app, '#picker-button')
+const pickerSummary = query<HTMLElement>(app, '#picker-summary')
+const pickerList = query<HTMLElement>(app, '#picker-list')
 const roundingSelect = query<HTMLSelectElement>(app, '#rounding')
+const weekLayout = query<HTMLElement>(app, '#week-layout')
+const boardEl = query<HTMLElement>(app, '#board')
+const resetButton = query<HTMLButtonElement>(app, '#reset')
 const fullControlLabel = query<HTMLLabelElement>(app, '#full-control-label')
 const fullControlBox = query<HTMLInputElement>(app, '#full-control')
 const liftsEl = query<HTMLElement>(app, '#lifts')
-const extraLiftsEl = query<HTMLElement>(app, '#extra-lifts')
+const maxesEl = query<HTMLElement>(app, '#maxes')
+const programsSummary = query<HTMLElement>(app, '#programs-summary')
+const liftsSummary = query<HTMLElement>(app, '#lifts-summary')
+const maxesSummary = query<HTMLElement>(app, '#maxes-summary')
 const output = query<HTMLElement>(app, '#plan')
 const settingsEl = query<HTMLDetailsElement>(app, '#settings')
 const darkBox = query<HTMLInputElement>(app, '#dark')
+const exportButton = query<HTMLButtonElement>(app, '#export')
+const exportLink = query<HTMLInputElement>(app, '#export-link')
+const exportStatus = query<HTMLElement>(app, '#export-status')
+const notice = query<HTMLElement>(app, '#notice')
 const systemDark = matchMedia('(prefers-color-scheme: dark)')
 
 // The CSS follows the system unless color-scheme is set on the root. A choice that matches the system is
@@ -86,20 +171,119 @@ function el<K extends keyof HTMLElementTagNameMap>(
   return Object.assign(node, attrs)
 }
 
+// Programs picker: a button showing the selected names, opening a list of checkboxes grouped by length.
+// Ticking a program disables the programs it cannot be combined with.
+
+const boxes = new Map<string, HTMLInputElement>()
+for (const length of new Set(catalog.map((e) => e.length))) {
+  const group = pickerList.appendChild(el('div', undefined, { role: 'group' }))
+  const heading = group.appendChild(el('div', undefined, { className: 'group-name', id: `group-${length ?? 'broken'}` }))
+  heading.textContent = length === undefined ? 'Cannot be read' : `${length} week${length === 1 ? '' : 's'}`
+  group.setAttribute('aria-labelledby', heading.id)
+  for (const e of catalog.filter((x) => x.length === length)) {
+    const label = group.appendChild(el('label', undefined, { className: 'check' }))
+    const box: HTMLInputElement = label.appendChild(document.createElement('input'))
+    box.type = 'checkbox'
+    boxes.set(e.id, box)
+    label.append(el('span', e.name))
+    if (e.program) {
+      const days = e.program.days.length
+      label.append(el('span', `${days} day${days === 1 ? '' : 's'}`, { className: 'meta' }))
+    }
+    box.addEventListener('change', () => {
+      state.programs = cleanSelection(box.checked ? [...state.programs, e.id] : state.programs.filter((id) => id !== e.id))
+      picked = null
+      save()
+      renderPicker()
+      renderLayout()
+      renderLifts()
+      renderMaxes()
+      renderPlan()
+    })
+  }
+}
+
+function renderPicker() {
+  const chosen = selectedEntries()
+  pickerSummary.textContent = chosen.map((e) => e.name).join(', ') || 'None'
+  programsSummary.textContent = chosen.map((e) => e.name).join(', ')
+  for (const [id, box] of boxes) {
+    const e = byId.get(id)!
+    box.checked = state.programs.includes(id)
+    box.disabled = chosen.length > 0 && !chosen.some((c) => combinable(c, e))
+  }
+}
+
+let pickerOpen = false
+
+function openPicker(open: boolean) {
+  pickerOpen = open
+  pickerList.hidden = !open
+  pickerButton.ariaExpanded = String(open)
+  picker.classList.toggle('open', open)
+  settingsEl.classList.toggle('picker-open', open) // lets the list overflow the configuration and its step
+}
+
+pickerButton.addEventListener('click', () => openPicker(!pickerOpen))
+document.addEventListener('pointerdown', (event) => {
+  if (pickerOpen && !picker.contains(event.target as Node)) openPicker(false)
+})
+
+// Week layout: a board of real days, see board.ts.
+
+let picked: Chip | null = null // the chip picked up by a tap, waiting for a real day
+
+function renderLayout() {
+  const chosen = selectedEntries().filter(parsed)
+  weekLayout.hidden = chosen.length === 0
+  const focused = document.activeElement?.id
+  boardEl.replaceChildren(board({
+    chipsOn: (realDay) => chosen.flatMap((e) => {
+      const layout = layoutOf(e)
+      return e.program.days.filter(({ day }) => layout[day] === realDay).map(({ day }) => ({ id: e.id, name: e.name, day }))
+    }),
+    picked,
+    onPick: (chip) => {
+      picked = chip
+      renderLayout()
+    },
+    onPlace: (chip, realDay) => {
+      const e = byId.get(chip.id)
+      if (!e || !parsed(e)) return
+      state.layouts[chip.id] = { ...layoutOf(e), [chip.day]: realDay }
+      picked = null
+      save()
+      renderLayout()
+      renderPlan()
+      document.getElementById(chipId(chip))?.focus()
+    },
+  }))
+  if (focused && boardEl.querySelector(`#${CSS.escape(focused)}`)) document.getElementById(focused)?.focus()
+}
+
+resetButton.addEventListener('click', () => {
+  for (const e of selectedEntries().filter(parsed)) state.layouts[e.id] = compactLayout(e.program)
+  picked = null
+  save()
+  renderLayout()
+  renderPlan()
+})
+
 const noteText = ({ note }: PlannedBlock) => (note === undefined ? '' : ` (${note})`)
 const weightText = ({ weight }: PlannedBlock) => (weight === undefined ? '' : ` ${weight}kg`)
 const scheme = ({ sets, reps, amrap }: PlannedBlock) => `${sets}x${reps}${amrap ? '+' : ''}`
 
-let editing: string | null = null // the key of the AMRAP whose reps are being typed, if any
+let editing: string | null = null // the program and key of the AMRAP whose reps are being typed, if any
 
 // An AMRAP shows as text. Clicking it swaps its reps for a box to type the reps done; Enter or leaving the box
 // records them, Escape drops the change, and an empty box forgets the result. A recorded result is bold, and
 // green when it reached the target.
-function amrapBlock(block: PlannedBlock, key: string, description: string): HTMLElement {
-  const done = state.results[state.program]?.[key]
+function amrapBlock(block: PlannedBlock, program: string, key: string, description: string): HTMLElement {
+  const done = state.results[program]?.[key]
   const rest = `${block.amrap ? '+' : ''}${noteText(block)}${weightText(block)}`
+  const editKey = `${program}\n${key}`
 
-  if (editing === key) {
+  if (editing === editKey) {
     const input = el('input', undefined, {
       type: 'number', min: '0', step: '1', className: 'reps', value: String(done ?? ''),
     })
@@ -109,7 +293,7 @@ function amrapBlock(block: PlannedBlock, key: string, description: string): HTML
       if (finished) return
       finished = true
       if (record) {
-        const byKey = (state.results[state.program] ??= {})
+        const byKey = (state.results[program] ??= {})
         const reps = Number(input.value)
         if (input.value === '' || !Number.isInteger(reps) || reps < 0) delete byKey[key]
         else byKey[key] = reps
@@ -142,7 +326,7 @@ function amrapBlock(block: PlannedBlock, key: string, description: string): HTML
   }
   button.append(`${block.sets}x`, reps, rest)
   button.addEventListener('click', () => {
-    editing = key
+    editing = editKey
     renderPlan()
   })
   const line = el('div')
@@ -150,10 +334,11 @@ function amrapBlock(block: PlannedBlock, key: string, description: string): HTML
   return line
 }
 
-// One table: Lift down the left, a column per week. Each day opens with a full-width heading row,
-// then a row per lift. A cell holds that lift's blocks for that week.
-function planTable(weeks: PlannedWeek[], names: Map<string, string>, header = true): HTMLTableElement {
-  const dayNumbers = [...new Set(weeks.flatMap((w) => w.days.map((d) => d.day)))].sort((a, b) => a - b)
+// One table: Lift down the left, a column per week. Each real day opens with a full-width heading row,
+// then a row per line: one program day's lift. A cell holds that line's blocks for that week.
+// `dayNumbers` gives the training days of the whole plan their shown numbers.
+function planTable(weeks: PlannedWeek[], names: Map<string, string>, dayNumbers: Map<number, number>, header = true): HTMLTableElement {
+  const realDays = [...new Set(weeks.flatMap((w) => w.days.map((d) => d.day)))].sort((a, b) => a - b)
 
   const table = el('table', undefined, { className: 'plan' })
   if (header) {
@@ -162,65 +347,62 @@ function planTable(weeks: PlannedWeek[], names: Map<string, string>, header = tr
   }
 
   const body = table.appendChild(el('tbody'))
-  for (const day of dayNumbers) {
-    const dayByWeek = weeks.map(({ days }) => days.find((d) => d.day === day))
-    const labels = [...new Set(dayByWeek.flatMap((d) => d?.lines.map((l) => l.label) ?? []))]
+  for (const realDay of realDays) {
+    const dayByWeek = weeks.map(({ days }) => days.find((d) => d.day === realDay))
+
+    // Rows in training order: program order, then program day, then first appearance across the weeks.
+    const rows: { program: string; programDay: number; label: string; order: number; seen: number }[] = []
+    for (const d of dayByWeek) {
+      for (const { program, programDay, label } of d?.lines ?? []) {
+        if (rows.some((r) => r.program === program && r.programDay === programDay && r.label === label)) continue
+        rows.push({ program, programDay, label, order: state.programs.indexOf(program), seen: rows.length })
+      }
+    }
+    rows.sort((a, b) => a.order - b.order || a.programDay - b.programDay || a.seen - b.seen)
 
     const heading = body.appendChild(el('tr', undefined, { className: 'day' }))
       .appendChild(el('th', undefined, { colSpan: weeks.length + 1, scope: 'colgroup' }))
-    heading.append(el('span', `Day ${day}`))
+    heading.append(el('span', `Day ${dayNumbers.get(realDay)}`))
 
-    for (const label of labels) {
+    for (const { program, programDay, label } of rows) {
       const row = body.appendChild(el('tr'))
-      row.append(el('th', names.get(label) ?? label, { scope: 'row' }))
-      for (const d of dayByWeek) {
-        const line = d?.lines.find((l) => l.label === label)
+      row.append(el('th', names.get(liftKey(program, label)) ?? label, { scope: 'row' }))
+      dayByWeek.forEach((d, i) => {
+        const line = d?.lines.find((l) => l.program === program && l.programDay === programDay && l.label === label)
         const cell = row.appendChild(el('td'))
         for (const block of line?.blocks ?? []) {
           if (block.key === undefined) {
             cell.append(el('div', scheme(block) + noteText(block) + weightText(block)))
             continue
           }
-          const week = weeks[dayByWeek.indexOf(d)].week
-          cell.append(amrapBlock(block, block.key, `Reps done, week ${week} day ${day}`))
+          cell.append(amrapBlock(block, program, block.key, `Reps done, week ${weeks[i].week} day ${dayNumbers.get(realDay)}`))
         }
-      }
+      })
     }
   }
   return table
 }
 
-let program: Program | null = null // the parsed selected program, or null if it has a syntax error
-let programError: string | null = null
+const message = (text: string) => el('p', text, { className: 'empty' })
 
-function loadProgram() {
-  try {
-    program = parse(programs[state.program])
-    programError = null
-  } catch (error) {
-    program = null
-    programError = error instanceof Error ? error.message : String(error)
-  }
-}
-
-// One row per lift: a dropdown for declared lifts, and a max input for lifts that use percentages.
-// A max belongs to the chosen lift's name, so switching lifts shows that lift's own max.
-// Extra lifts, shown only with "Show all the options", go below that switch.
+// Lift rows, one group per program: a dropdown for each declared lift, primary lifts first, then the extra
+// lifts shown only with "Show all the options".
 function renderLifts() {
   liftsEl.replaceChildren()
-  extraLiftsEl.replaceChildren()
   fullControlLabel.hidden = true // TEMPORARY: every lift is shown, the switch is hidden
   fullControlBox.checked = state.fullControl
-  if (!program) return
 
-  const choices: Record<string, Choice> = (state.choices[state.program] ??= {})
-  for (const { label, lift, needsMax, extra } of liftRows(program, true)) {
-    const nameNow = () => (lift ? liftName(lift, choices[label]) : label)
-    const row = (extra ? extraLiftsEl : liftsEl).appendChild(el('div', undefined, { className: 'lift' }))
-    let maxBox: HTMLInputElement | null = null
+  const chosen = selectedEntries().filter(parsed)
+  for (const e of chosen) {
+    const choices: Record<string, Choice> = (state.choices[e.id] ??= {})
+    const rows = liftRows(e.program, true).filter((row) => row.lift)
+    if (rows.length === 0) continue
+    const group = liftsEl.appendChild(el('div', undefined, { className: 'lift-group' }))
+    if (chosen.length > 1) group.append(el('div', e.name, { className: 'lift-group-name' }))
 
-    if (!lift) row.append(el('span', label, { className: 'lift-name' }))
-    else {
+    for (const { label, lift } of rows) {
+      if (!lift) continue
+      const row = group.appendChild(el('div', undefined, { className: 'lift' }))
       const choice = resolveChoice(lift, choices[label])
       const customIndex = lift.options.length
 
@@ -234,51 +416,104 @@ function renderLifts() {
         choices[label] = i === customIndex ? { custom: '' } : { option: lift.options[i] }
         save()
         renderLifts()
+        renderMaxes()
         renderPlan()
       })
 
       if (choice.custom !== undefined) {
         const input = row.appendChild(el('input', undefined, { type: 'text', placeholder: label, value: choice.custom }))
+        input.ariaLabel = `${label}, custom name`
         input.addEventListener('input', () => {
           choices[label] = { custom: input.value }
-          if (maxBox) maxBox.value = state.maxes[nameNow()] ?? ''
           save()
+          summarizeLifts()
+          renderMaxes()
           renderPlan()
         })
       }
     }
-
-    if (needsMax) {
-      const maxLabel = row.appendChild(el('label', 'Max (kg)'))
-      const box = (maxBox = maxLabel.appendChild(
-        el('input', undefined, { type: 'number', min: '0', step: 'any', value: state.maxes[nameNow()] ?? '' }),
-      ))
-      box.addEventListener('input', () => {
-        state.maxes[nameNow()] = box.value
-        save()
-        renderPlan()
-      })
-    }
   }
+  if (!liftsEl.hasChildNodes()) liftsEl.append(message('Nothing to choose.'))
+  summarizeLifts()
+}
+
+function summarizeLifts() {
+  const names = selectedEntries().filter(parsed).flatMap((e) =>
+    e.program.lifts.filter((lift) => lift.primary).map((lift) => liftName(lift, state.choices[e.id]?.[lift.label])))
+  liftsSummary.textContent = [...new Set(names)].join(', ')
+}
+
+// The lift names that need a max, across the selected programs: program order, then order of appearance.
+function maxNames(): string[] {
+  const names = new Set<string>()
+  for (const e of selectedEntries().filter(parsed)) {
+    const shown = displayNames(e.program, state.choices[e.id] ?? {})
+    for (const label of maxLabels(e.program)) names.add(shown.get(label) ?? label)
+  }
+  return [...names]
+}
+
+// One max per lift name, stored by name, so programs sharing a lift share its max.
+function renderMaxes() {
+  const names = maxNames()
+  maxesEl.replaceChildren(...names.map((name) => {
+    const row = el('label', undefined, { className: 'max' })
+    row.append(el('span', name, { className: 'max-name' }))
+    const box = row.appendChild(el('input', undefined, { type: 'number', min: '0', step: 'any', value: state.maxes[name] ?? '' }))
+    row.append(el('span', 'kg', { className: 'unit' }))
+    box.addEventListener('input', () => {
+      state.maxes[name] = box.value
+      save()
+      summarizeMaxes()
+      renderPlan()
+    })
+    return row
+  }))
+  if (names.length === 0) maxesEl.append(message('No lift needs a max.'))
+  summarizeMaxes()
+}
+
+const missingMaxes = () => maxNames().filter((name) => !Number.isFinite(Number(state.maxes[name]?.trim() || NaN))).length
+
+function summarizeMaxes() {
+  const missing = missingMaxes()
+  maxesSummary.textContent = missing ? `${missing} not set` : ''
 }
 
 function renderPlan() {
   output.replaceChildren()
-  if (programError) {
-    output.append(el('p', programError, { className: 'error' }))
+  const chosen = selectedEntries()
+  if (chosen.length === 0) {
+    output.append(message('No program selected.'))
     return
   }
-  if (!program) return
-  const names = displayNames(program, state.choices[state.program] ?? {})
-  const { weeks } = plan(program, maxesByLabel(program, names, state.maxes), state.rounding, state.results[state.program])
+  const broken = chosen.find((e) => e.error)
+  if (broken) {
+    output.append(el('p', broken.error, { className: 'error' }))
+    return
+  }
+
+  const selected: SelectedProgram[] = chosen.filter(parsed).map((e) => ({ id: e.id, program: e.program, layout: layoutOf(e) }))
+  const names = new Map<string, string>() // liftKey -> name to show
+  const maxes: Record<string, number> = {}
+  for (const { id, program } of selected) {
+    const programNames = displayNames(program, state.choices[id] ?? {})
+    for (const [label, name] of programNames) names.set(liftKey(id, label), name)
+    for (const [label, max] of Object.entries(maxesByLabel(program, programNames, state.maxes))) maxes[liftKey(id, label)] = max
+  }
+  const { weeks } = plan(selected, maxes, state.rounding, state.results)
+
+  // Training days are numbered 1, 2, 3… in order, across the whole plan, so rest days leave no gaps.
+  const used = [...new Set(weeks.flatMap((w) => w.days.map((d) => d.day)))].sort((a, b) => a - b)
+  const dayNumbers = new Map(used.map((realDay, i) => [realDay, i + 1]))
 
   // On a phone one week shows at a time, with buttons to move between weeks. Elsewhere, every week.
   if (!phone.matches || weeks.length === 0) {
-    output.append(planTable(weeks, names))
+    output.append(planTable(weeks, names, dayNumbers))
     return
   }
-  const selected = Math.max(0, Math.min(state.weeks[state.program] ?? 0, weeks.length - 1))
-  output.append(weekNav(weeks, selected), planTable([weeks[selected]], names, false))
+  const shown = Math.max(0, Math.min(state.week, weeks.length - 1))
+  output.append(weekNav(weeks, shown), planTable([weeks[shown]], names, dayNumbers, false))
 }
 
 const phone = matchMedia('(max-width: 40rem)') // keep in step with the phone rule in style.css
@@ -295,39 +530,57 @@ function chevron(left: boolean): SVGSVGElement {
   return svg
 }
 
-function weekNav(weeks: PlannedWeek[], selected: number): HTMLElement {
-  const nav = el('div', undefined, { className: 'week-nav' })
-  const go = (by: number) => {
-    state.weeks[state.program] = selected + by
-    save()
-    renderPlan()
-  }
-  const previous = el('button', undefined, { type: 'button', disabled: selected === 0 })
+// Previous and next buttons around a title, for showing one of several things at a time on a phone.
+function pager(title: string, thing: string, shown: number, count: number, go: (to: number) => void): HTMLElement {
+  const nav = el('div', undefined, { className: 'pager' })
+  const previous = el('button', undefined, { type: 'button', disabled: shown === 0 })
   previous.append(chevron(true))
-  previous.ariaLabel = 'Previous week'
-  previous.addEventListener('click', () => go(-1))
-  const next = el('button', undefined, { type: 'button', disabled: selected === weeks.length - 1 })
+  previous.ariaLabel = `Previous ${thing}`
+  previous.addEventListener('click', () => go(shown - 1))
+  const next = el('button', undefined, { type: 'button', disabled: shown === count - 1 })
   next.append(chevron(false))
-  next.ariaLabel = 'Next week'
-  next.addEventListener('click', () => go(1))
-  const title = el('span', `Week ${weeks[selected].week}`)
-  title.setAttribute('aria-live', 'polite')
-  nav.append(previous, title, next)
+  next.ariaLabel = `Next ${thing}`
+  next.addEventListener('click', () => go(shown + 1))
+  const heading = el('span', title)
+  heading.setAttribute('aria-live', 'polite')
+  nav.append(previous, heading, next)
   return nav
 }
 
-for (const id of ids) programSelect.add(new Option(programNames.get(id), id))
-programSelect.value = state.program
+function weekNav(weeks: PlannedWeek[], shown: number): HTMLElement {
+  return pager(`Week ${weeks[shown].week}`, 'week', shown, weeks.length, (to) => {
+    state.week = to
+    save()
+    renderPlan()
+  })
+}
+
+// The setup steps are an accordion on a wide screen. On a phone they page like the weeks: one step at a time,
+// with previous and next buttons, starting at the first. Which step is shown is not remembered.
+const steps = [...app.querySelectorAll<HTMLDetailsElement>('.step')]
+const stepNav = query<HTMLElement>(app, '#step-nav')
+let shownStep = 0
+
+function renderSteps() {
+  if (!phone.matches) {
+    stepNav.replaceChildren()
+    return
+  }
+  steps[shownStep].open = true // the shared name closes the others
+  const title = query<HTMLElement>(steps[shownStep], '.step-title').textContent ?? ''
+  stepNav.replaceChildren(pager(title, 'step', shownStep, steps.length, (to) => {
+    shownStep = to
+    renderSteps()
+  }))
+}
+
+phone.addEventListener('change', () => {
+  if (phone.matches) shownStep = Math.max(0, steps.findIndex((s) => s.open))
+  renderSteps()
+})
+
 for (const strategy of strategies) roundingSelect.add(new Option(strategy[0].toUpperCase() + strategy.slice(1), strategy))
 roundingSelect.value = state.rounding
-
-programSelect.addEventListener('change', () => {
-  state.program = programSelect.value
-  save()
-  loadProgram()
-  renderLifts()
-  renderPlan()
-})
 
 roundingSelect.addEventListener('change', () => {
   state.rounding = roundingSelect.value as Strategy
@@ -356,8 +609,117 @@ darkBox.addEventListener('change', () => {
 systemDark.addEventListener('change', applyTheme)
 phone.addEventListener('change', renderPlan)
 
-applyTheme()
+// Escape drops a dragged chip back, then puts down a picked-up chip, then closes the programs list.
+document.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape' || cancelDragging()) return
+  if (picked) {
+    const chip = picked
+    picked = null
+    renderLayout()
+    document.getElementById(chipId(chip))?.focus()
+  } else if (pickerOpen) {
+    openPicker(false)
+    pickerButton.focus()
+  }
+})
 
-loadProgram()
+// Sharing a setup as a link: see "Sharing a setup" in specs/PROGRAM.md.
+
+const parsedPrograms = Object.fromEntries(catalog.filter(parsed).map((e) => [e.id, e.program]))
+
+let statusTimer: ReturnType<typeof setTimeout> | undefined
+
+exportButton.addEventListener('click', async () => {
+  const chosen = selectedEntries().filter(parsed)
+  const setup: Setup = {
+    programs: chosen.map((e) => e.id),
+    layouts: Object.fromEntries(chosen.map((e) => [e.id, layoutOf(e)])),
+    choices: state.choices,
+    rounding: state.rounding,
+  }
+  const url = `${location.origin}${location.pathname}?${toLink(setup, parsedPrograms)}`
+  if (phone.matches && navigator.share) {
+    try {
+      await navigator.share({ url })
+      return
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') return // the user closed the share sheet
+    }
+  }
+  try {
+    await navigator.clipboard.writeText(url) // missing outside https, so this throws there
+    exportLink.hidden = true
+    exportStatus.textContent = 'Link copied'
+    clearTimeout(statusTimer)
+    statusTimer = setTimeout(() => (exportStatus.textContent = ''), 2000)
+  } catch {
+    exportLink.value = url
+    exportLink.hidden = false
+    exportLink.select()
+  }
+})
+
+function showNotice(text: string, buttons: [string, () => void][]) {
+  notice.replaceChildren(el('p', text))
+  const row = notice.appendChild(el('div', undefined, { className: 'notice-buttons' }))
+  for (const [label, action] of buttons) {
+    const button = row.appendChild(el('button', label, { type: 'button', className: 'button' }))
+    button.addEventListener('click', () => {
+      notice.hidden = true
+      action()
+    })
+  }
+  notice.hidden = false
+}
+
+function useSetup(setup: Setup) {
+  state.programs = cleanSelection(setup.programs)
+  Object.assign(state.layouts, setup.layouts)
+  Object.assign(state.choices, setup.choices)
+  state.rounding = setup.rounding
+  roundingSelect.value = state.rounding
+  picked = null
+  save()
+  renderPicker()
+  renderLayout()
+  renderLifts()
+  renderMaxes()
+  renderPlan()
+  if (missingMaxes() === 0) return
+  // Show where the missing maxes go.
+  settingsEl.open = true
+  const maxesStep = steps.length - 1
+  if (phone.matches) {
+    shownStep = maxesStep
+    renderSteps()
+  } else steps[maxesStep].open = true
+  steps[maxesStep].scrollIntoView({ block: 'nearest' })
+}
+
+function openLink() {
+  const params = new URLSearchParams(location.search)
+  if (!params.has('s')) return
+  history.replaceState(null, '', location.pathname + location.hash) // a reload does not ask again
+  const setup = fromLink(params.toString(), parsedPrograms)
+  if ('error' in setup) {
+    const why = setup.error === 'version' ? 'This link is from another version of the app, and can\'t be opened.' : 'This link can\'t be opened.'
+    showNotice(why, [['OK', () => {}]])
+  } else if (saved.programs === undefined) {
+    useSetup(setup) // a first visit: nothing to replace
+  } else {
+    const names = setup.programs.map((id) => byId.get(id)?.name).join(', ') || 'no programs'
+    showNotice(`This link has a setup for ${names}. Using it replaces your programs, their layout and lift choices, and the rounding.`, [
+      ['Use it', () => useSetup(setup)],
+      ['Keep mine', () => {}],
+    ])
+  }
+}
+
+applyTheme()
+renderPicker()
+renderLayout()
 renderLifts()
+renderMaxes()
+renderSteps()
 renderPlan()
+openLink()

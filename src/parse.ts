@@ -5,6 +5,7 @@ import type { Block, Lift, Program, ProgramDay } from './types.ts'
 
 const HEADER = /^day\s+(\d+)\s*:\s*week\s+(.+)$/i
 const WEEK_HEADER = /^week\s+(\d[\d\s/-]*)$/i // shorthand for Day 1, no colon
+const MAX_DAYS = 7 // a program fits in a week
 const BLOCK = /^(?:(\d+)x)?(\d+)(?:\(([^()]*)\))?(\+)?(?:\s+(\d+(?:\.\d+)?)%)?(?:\s+([\w-]+):([\w-]+))?$/
 
 class ProgramSyntaxError extends Error {
@@ -28,16 +29,19 @@ export function parse(text: string): Program {
   const usedLabels = new Set<string>()
   let section: Section | null = null
   let shorthand: number | null = null // line of the first "Week …" header
+  const firstHeader = new Map<number, number>() // day -> line of its first header
 
   for (const { no, text: content } of joinContinuations(body)) {
     const short = WEEK_HEADER.exec(content)
     if (short) {
       shorthand ??= no
       section = { day: 1, weeks: parseWeekList(no, short[1]) }
+      if (!firstHeader.has(1)) firstHeader.set(1, no)
       continue
     }
     if (/^day\b/i.test(content)) {
       section = parseHeader(no, content)
+      if (!firstHeader.has(section.day)) firstHeader.set(section.day, no)
       continue
     }
     if (!section) {
@@ -51,6 +55,12 @@ export function parse(text: string): Program {
     if (other !== undefined) {
       throw new ProgramSyntaxError(shorthand, `"Week" without a day means Day 1, but the program also has Day ${other}`)
     }
+  }
+
+  const dayNumbers = [...days.keys()].sort((a, b) => a - b)
+  if (dayNumbers.length > MAX_DAYS) {
+    const eighth = dayNumbers[MAX_DAYS]
+    throw new ProgramSyntaxError(firstHeader.get(eighth)!, `Day ${eighth} is one too many: a program has at most ${MAX_DAYS} days, to fit in a week`)
   }
 
   for (const { lift, line } of lifts) {

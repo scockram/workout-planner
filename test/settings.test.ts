@@ -12,8 +12,8 @@ const fakeStorage = (initial: Record<string, string> = {}) => {
 
 test('settings round-trip', () => {
   const storage = fakeStorage()
-  saveSettings(storage, { maxes: { 'Bench Press': '102.5' }, program: 'stupid' })
-  assert.deepEqual(loadSettings(storage), { maxes: { 'Bench Press': '102.5' }, program: 'stupid' })
+  saveSettings(storage, { maxes: { 'Bench Press': '102.5' }, programs: ['stupid'] })
+  assert.deepEqual(loadSettings(storage), { maxes: { 'Bench Press': '102.5' }, programs: ['stupid'] })
 })
 
 test('nothing saved gives empty settings', () => {
@@ -26,8 +26,8 @@ test('corrupt saved data gives empty settings', () => {
 })
 
 test('unexpected field types are dropped', () => {
-  const storage = fakeStorage({ 'wo-planner': JSON.stringify({ maxes: 5, program: 'a', extra: 1 }) })
-  assert.deepEqual(loadSettings(storage), { program: 'a' })
+  const storage = fakeStorage({ 'wo-planner': JSON.stringify({ maxes: 5, programs: ['a', 3], extra: 1 }) })
+  assert.deepEqual(loadSettings(storage), { programs: ['a'] })
 })
 
 test('unavailable storage never throws', () => {
@@ -36,14 +36,14 @@ test('unavailable storage never throws', () => {
     setItem: () => { throw new Error('denied') },
   }
   assert.deepEqual(loadSettings(broken), {})
-  assert.doesNotThrow(() => saveSettings(broken, { program: 'a' }))
+  assert.doesNotThrow(() => saveSettings(broken, { programs: ['a'] }))
 })
 
 test('full control and lift choices round-trip', () => {
   const storage = fakeStorage()
   const settings = {
     maxes: { OHP: '60' },
-    program: 'bench_3x_basic',
+    programs: ['bench_3x_basic'],
     fullControl: true,
     choices: { bench_3x_basic: { 'Main Lift': { option: 'OHP' }, 'Accessory 1': { custom: 'Dips' } } },
   }
@@ -102,8 +102,22 @@ test('results round-trip, and junk reps are dropped', () => {
 
 test('the selected week round-trips, and junk is dropped', () => {
   const storage = fakeStorage()
-  saveSettings(storage, { weeks: { stupid: 2 } })
-  assert.deepEqual(loadSettings(storage), { weeks: { stupid: 2 } })
-  const junk = fakeStorage({ 'wo-planner': JSON.stringify({ weeks: { a: -1, b: 'two', c: 1.5, d: 3 } }) })
-  assert.deepEqual(loadSettings(junk), { weeks: { d: 3 } })
+  saveSettings(storage, { week: 2 })
+  assert.deepEqual(loadSettings(storage), { week: 2 })
+  for (const week of [-1, 'two', 1.5]) {
+    assert.deepEqual(loadSettings(fakeStorage({ 'wo-planner': JSON.stringify({ week }) })), {})
+  }
+})
+
+test('layouts round-trip, and placements off the week are dropped', () => {
+  const storage = fakeStorage()
+  saveSettings(storage, { layouts: { bench: { 1: 1, 2: 3, 3: 5 } } })
+  assert.deepEqual(loadSettings(storage), { layouts: { bench: { 1: 1, 2: 3, 3: 5 } } })
+  const junk = fakeStorage({ 'wo-planner': JSON.stringify({ layouts: { a: { 1: 8, 2: 0, 3: 'x', x: 1, 4: 7 }, b: 5 } }) })
+  assert.deepEqual(loadSettings(junk), { layouts: { a: { 4: 7 } } })
+})
+
+test('settings saved in an older shape are dropped, not migrated', () => {
+  const old = fakeStorage({ 'wo-planner': JSON.stringify({ program: 'bench', weeks: { bench: 2 } }) })
+  assert.deepEqual(loadSettings(old), {})
 })

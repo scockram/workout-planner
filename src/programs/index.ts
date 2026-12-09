@@ -1,7 +1,7 @@
-// Every *.program file in this folder, as raw text, keyed by id (the filename without its extension).
+// Every *.program file in this folder, as raw text, keyed by id (the file's number, see programFiles).
 // Vite resolves the glob at build time, so adding a program means adding a file.
+import { programFiles } from '../programFiles.ts'
+
 const files = import.meta.glob<string>('./*.program', { query: '?raw', import: 'default', eager: true })
 
-export const programs = Object.fromEntries(
-  Object.entries(files).map(([path, text]) => [path.slice(2, -'.program'.length), text]),
-)
+export const programs = programFiles(files)

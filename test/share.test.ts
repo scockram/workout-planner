@@ -1,0 +1,95 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { parse } from '../src/parse.ts'
+import { fromLink, toLink } from '../src/share.ts'
+import type { Setup } from '../src/share.ts'
+
+const file = (name: string) => parse(readFileSync(new URL(`../src/programs/${name}.program`, import.meta.url), 'utf8'))
+const lines = (...l: string[]) => l.join('\n')
+// 001: Main Lift (Bench Press, OHP, Incline DB Press), Accessory 1 (Barbell Curl); 3 days, 4 weeks.
+// 003: Accessory (Dumbbell row, Barbell row); 1 day, 4 weeks. 004: 1 week.
+const programs = {
+  '001': file('001_bench_3x_basic'),
+  '003': file('003_deadlift_1x_basic'),
+  '004': file('004_stupid'),
+}
+
+const example: Setup = {
+  programs: ['001', '003'],
+  layouts: { '001': { 1: 1, 2: 3, 3: 5 }, '003': { 1: 6 } },
+  choices: {
+    '001': { 'Main Lift': { option: 'OHP' }, 'Accessory 1': { custom: 'Hammer curl' } },
+    '003': { Accessory: { option: 'Barbell row' } },
+  },
+  rounding: 'floor',
+}
+
+test('the example from the spec', () => {
+  assert.equal(toLink(example, programs), 's=1f.001-135-1_.003-6-1&c=Hammer+curl')
+})
+
+test('defaults are left out: closest rounding, first options, trailing zeros', () => {
+  const setup: Setup = {
+    programs: ['001'],
+    layouts: { '001': { 1: 1, 2: 2, 3: 3 } },
+    choices: { '001': { 'Main Lift': { option: 'Bench Press' } } },
+    rounding: 'closest',
+  }
+  assert.equal(toLink(setup, programs), 's=1.001-123')
+  assert.equal(toLink({ ...setup, choices: { '001': { 'Accessory 1': { custom: '' } } } }, programs), 's=1.001-123-0_&c=')
+})
+
+test('nothing selected is still a link', () => {
+  assert.equal(toLink({ programs: [], layouts: {}, choices: {}, rounding: 'smart' }, programs), 's=1s')
+})
+
+test('a link reads back as the setup it was made from', () => {
+  assert.deepEqual(fromLink(toLink(example, programs), programs), example)
+  // Every declared lift's choice is spelled out, defaults included.
+  assert.deepEqual(fromLink('?s=1.001-123', programs), {
+    programs: ['001'],
+    layouts: { '001': { 1: 1, 2: 2, 3: 3 } },
+    choices: { '001': { 'Main Lift': { option: 'Bench Press' }, 'Accessory 1': { option: 'Barbell Curl' } } },
+    rounding: 'closest',
+  })
+})
+
+test('custom names keep any text', () => {
+  const setup: Setup = { ...example, choices: { '001': { 'Main Lift': { custom: 'Pin press & more?/=' } } } }
+  const link = toLink(setup, programs)
+  const read = fromLink(link, programs)
+  assert.ok(!('error' in read))
+  assert.deepEqual(read.choices['001']['Main Lift'], { custom: 'Pin press & more?/=' })
+})
+
+test('a choice index the lift does not have falls back to its first option', () => {
+  const read = fromLink('s=1.003-6-9', programs)
+  assert.ok(!('error' in read))
+  assert.deepEqual(read.choices['003'], { Accessory: { option: 'Dumbbell row' } })
+})
+
+test('another version is refused with its own message', () => {
+  assert.deepEqual(fromLink('s=2.001-123', programs), { error: 'version' })
+})
+
+test('links that cannot be opened', () => {
+  for (const search of [
+    '', 'x=1', 's=', 's=1x.001-123', 's=1.001', 's=1.01-123', 's=1.001-12', 's=1.001-1234', 's=1.001-128',
+    's=1.009-123', // no such program
+    's=1.001-123.001-123', // twice
+    's=1.001-123.004-1', // different lengths
+    's=1.001-123-_', // a custom name missing
+    's=1.001-123-1!',
+  ]) {
+    assert.deepEqual(fromLink(search, programs), { error: 'unreadable' }, search)
+  }
+})
+
+test('lifts with more than ten options use letters', () => {
+  const options = Array.from({ length: 12 }, (_, i) => `L${i}`)
+  const many = { '005': parse(lines(`Lift*: ${options.join(', ')}`, '---', 'Day 1: Week 1', 'Lift: 5')) }
+  const setup: Setup = { programs: ['005'], layouts: { '005': { 1: 2 } }, choices: { '005': { Lift: { option: 'L11' } } }, rounding: 'closest' }
+  assert.equal(toLink(setup, many), 's=1.005-2-b')
+  assert.deepEqual(fromLink('s=1.005-2-b', many), setup)
+})

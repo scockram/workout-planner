@@ -12,6 +12,8 @@
   --accent: light-dark(#0b5fcc, #6ea8ff);
   --success: light-dark(#1b7a3a, #5fd08a);
   --error: light-dark(#b3261e, #ff8f87);
+  --drop: light-dark(#e7effa, #1a2636); /* a real day a chip is being dragged over */
+  --shadow: light-dark(rgb(0 0 0 / 0.18), rgb(0 0 0 / 0.5));
 
   --radius: 4px;
   font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
@@ -54,7 +56,7 @@ body {
   margin-top: 1.5rem;
 }
 
-summary {
+#settings > summary {
   display: flex;
   align-items: center;
   gap: 0.6rem;
@@ -63,6 +65,24 @@ summary {
   cursor: pointer;
   list-style: none;
   user-select: none;
+}
+
+/* Closed, the switch fades back so the plan has the page; it comes forward on hover or focus. */
+#settings:not([open]) > summary {
+  color: var(--faint);
+  font-weight: 400;
+}
+
+#settings:not([open]) > summary .switch {
+  background: var(--rule);
+}
+
+#settings:not([open]) > summary:is(:hover, :focus-visible) {
+  color: var(--muted);
+}
+
+#settings:not([open]) > summary:is(:hover, :focus-visible) .switch {
+  background: var(--rule-strong);
 }
 
 summary::-webkit-details-marker {
@@ -103,7 +123,7 @@ input:checked + .switch::after {
   translate: 1rem 0;
 }
 
-summary:focus-visible {
+#settings > summary:focus-visible {
   outline: none;
 }
 
@@ -128,7 +148,8 @@ input:focus-visible + .switch {
 @media (prefers-reduced-motion: reduce) {
   .switch,
   .switch::after,
-  #settings::details-content {
+  #settings::details-content,
+  .step::details-content {
     transition: none;
   }
 }
@@ -144,7 +165,6 @@ input:focus-visible + .switch {
   border-radius: var(--radius);
 }
 
-.controls,
 .lift {
   display: flex;
   flex-wrap: wrap;
@@ -154,7 +174,204 @@ input:focus-visible + .switch {
 
 .lifts {
   display: grid;
+  gap: 1.25rem; /* between programs; rows within one are closer */
+}
+
+/* The steps sit in their own box. Their headers bring their own space. The other options follow below the
+   box, outside it, one per row. Every row is at least a field's height, so the gaps between them look even. */
+.options {
+  display: grid;
+  justify-items: start;
   gap: 0.75rem;
+  margin-top: 1.25rem;
+}
+
+.options label.toggle {
+  min-height: 2.25rem;
+}
+
+.steps-panel {
+  padding-top: 0.25rem;
+}
+
+/* The setup steps: an accordion of rows split by rules. A header shows the step's name and, closed, a summary
+   of what is set in it; the chevron flips while it is open. */
+
+.steps {
+  justify-self: stretch;
+}
+
+.step {
+  border-bottom: 1px solid var(--rule);
+}
+
+.step > summary {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-height: 3rem;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+
+.step > summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.step-title {
+  flex: none;
+  font-weight: 600;
+}
+
+.step-summary {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 0.875rem;
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.step[open] .step-summary {
+  visibility: hidden;
+}
+
+.step-body {
+  display: grid;
+  justify-items: start;
+  gap: 1.25rem;
+  padding: 0.25rem 0 1.25rem;
+}
+
+.step::details-content {
+  block-size: 0;
+  overflow: hidden;
+  transition: block-size 0.2s, content-visibility 0.2s allow-discrete;
+}
+
+.step[open]::details-content {
+  block-size: auto;
+  block-size: calc-size(auto, size);
+}
+
+/* On a phone the steps page instead (see the pager): only the shown step's body, no headers or rules. */
+@media (max-width: 40rem) {
+  #step-nav .pager {
+    margin: 0.75rem 0;
+  }
+
+  .step {
+    border: none;
+  }
+
+  .step > summary {
+    display: none;
+  }
+
+  .step::details-content {
+    transition: none;
+  }
+}
+
+/* Maxes: a name, its input and the unit, lined up in columns. */
+.maxes {
+  display: grid;
+  grid-template-columns: auto auto auto;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+}
+
+label.max {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: center;
+  font-size: 1rem;
+  color: var(--text);
+}
+
+.maxes .empty {
+  grid-column: 1 / -1;
+}
+
+/* A plain button, the same height as the fields. */
+.button {
+  justify-self: start;
+  height: 2.25rem;
+  padding: 0 0.9rem;
+  font: inherit;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+
+.button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* On the page background, a button is filled so it reads as one. (In the notice, which is filled itself,
+   buttons stay plain.) */
+.options .button {
+  background: var(--surface);
+}
+
+.options .button:hover {
+  background: var(--rule);
+}
+
+/* The button, beside it what happened when it was used, and below it the link when it could not be copied. */
+.export {
+  display: grid;
+  justify-items: start;
+  gap: 0.5rem;
+  width: 100%;
+}
+
+.export-row {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.export-status {
+  font-size: 0.875rem;
+  color: var(--muted);
+}
+
+/* Where copying is not possible, the exported link shows here to copy by hand. */
+input.export-link {
+  width: 100%;
+}
+
+/* A question or message about a link that was opened, above the plan. */
+.notice {
+  display: grid;
+  gap: 0.75rem;
+  margin-bottom: 1.25rem;
+  padding: 0.75rem 1rem;
+  background: var(--surface);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius);
+}
+
+.notice p {
+  margin: 0;
+}
+
+.notice-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.unit {
+  color: var(--muted);
 }
 
 .lifts:empty {
@@ -219,6 +436,295 @@ input[type='number'] {
 
 input[type='text'] {
   width: 12rem;
+}
+
+.field {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.text-button {
+  justify-self: start;
+  padding: 0.25rem 0;
+  font: inherit;
+  font-size: 0.875rem;
+  color: var(--accent);
+  background: none;
+  border: none;
+  cursor: pointer;
+}
+
+/* With more than one program, each program's lift rows sit under its name. */
+.lift-group {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.lift-group-name {
+  font-weight: 600;
+}
+
+/* Programs picker: a button that opens a list of checkboxes. On a wide screen the list drops down over the
+   page; on a phone it opens inside the button's box, which grows downward (see the phone rule below). */
+
+.picker {
+  position: relative;
+  width: fit-content;
+  max-width: 100%;
+}
+
+.picker-button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  min-width: 16rem;
+  max-width: 100%;
+  height: 2.25rem;
+  padding: 0 0.4rem 0 0.6rem;
+  font: inherit;
+  color: var(--text);
+  text-align: left;
+  background: var(--bg);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+
+.picker-button > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The chevron, drawn with borders so it needs no markup. It flips while the list or the step is open. */
+.picker-button::after,
+.step > summary::after {
+  content: '';
+  flex: none;
+  width: 0.45rem;
+  height: 0.45rem;
+  margin: 0 0.35rem 0.2rem;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  rotate: 45deg;
+}
+
+.step > summary::after {
+  margin-left: auto;
+}
+
+.picker.open .picker-button::after,
+.step[open] > summary::after {
+  margin-top: 0.4rem;
+  margin-bottom: 0;
+  rotate: 225deg;
+}
+
+.picker-panel {
+  position: absolute;
+  z-index: 10;
+  top: calc(100% + 4px);
+  left: 0;
+  min-width: 100%;
+  padding: 0.25rem 0;
+  background: var(--bg);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius);
+  box-shadow: 0 4px 16px var(--shadow);
+}
+
+/* The open list may reach past the bottom of the configuration box. */
+#settings.picker-open::details-content,
+#settings.picker-open .step::details-content {
+  overflow: visible;
+}
+
+.group-name {
+  padding: 0.5rem 0.75rem 0.15rem;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+label.check {
+  flex-direction: row;
+  align-items: center;
+  gap: 0.6rem;
+  min-height: 2.75rem;
+  padding: 0 0.75rem;
+  font-size: 1rem;
+  color: var(--text);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+label.check:has(input:disabled) {
+  color: var(--faint);
+  cursor: default;
+}
+
+label.check input {
+  width: 1.1rem;
+  height: 1.1rem;
+  margin: 0;
+}
+
+label.check .meta {
+  margin-left: auto;
+  padding-left: 1.5rem;
+  font-size: 0.875rem;
+  color: var(--muted);
+}
+
+label.check:has(input:disabled) .meta {
+  color: var(--faint);
+}
+
+/* Week layout: a slot per real day, seven columns on a wide screen and seven rows on a phone. Each holds a
+   chip per program day. A chip is dragged, or tapped to pick it up and then a slot tapped to put it down. */
+
+.week-layout {
+  justify-self: stretch;
+}
+
+.board {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 0.35rem;
+}
+
+.slot {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  min-height: 9rem;
+  padding: 0.35rem;
+  background: var(--bg);
+  border: 1px dashed transparent;
+  border-radius: var(--radius);
+}
+
+/* While a chip is picked up, every slot shows as a target. */
+.placing .slot {
+  border-color: var(--rule-strong);
+  cursor: pointer;
+}
+
+.slot.over {
+  background: var(--drop);
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.slot-target {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  opacity: 0;
+}
+
+.slot:has(.slot-target:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.chips {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+/* A chip takes over touches, so dragging it never scrolls the page. */
+.chip {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-height: 2.75rem;
+  padding: 0.35rem 0.5rem;
+  font: inherit;
+  font-size: 0.875rem;
+  line-height: 1.25;
+  color: var(--text);
+  text-align: left;
+  overflow-wrap: anywhere;
+  background: var(--bg);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.chip-day {
+  color: var(--muted);
+}
+
+.chip[aria-pressed='true'] {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.chip.dragging {
+  opacity: 0.35;
+}
+
+/* The copy of a chip that follows the pointer. */
+.ghost {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 100;
+  pointer-events: none;
+  box-shadow: 0 6px 20px var(--shadow);
+}
+
+body.is-dragging,
+body.is-dragging * {
+  cursor: grabbing;
+  user-select: none;
+}
+
+@media (max-width: 40rem) {
+  .board {
+    grid-template-columns: 1fr;
+  }
+
+  .slot {
+    min-height: 3.5rem;
+  }
+
+  .picker,
+  .picker-button {
+    width: 100%;
+    min-width: 0;
+  }
+
+  /* The list opens inside the button's box, and closes back to the button. */
+  .picker.open {
+    background: var(--bg);
+    border: 1px solid var(--rule-strong);
+    border-radius: var(--radius);
+  }
+
+  .picker.open .picker-button {
+    height: calc(2.25rem - 1px); /* with the box's border and the rule below, the row stays where it was */
+    border: none;
+    border-bottom: 1px solid var(--rule);
+    border-radius: var(--radius) var(--radius) 0 0;
+  }
+
+  .picker-panel {
+    position: static;
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
+  }
 }
 
 :focus-visible {
@@ -299,6 +805,11 @@ td div + div {
   margin-top: 0.15rem;
 }
 
+.empty {
+  margin: 0;
+  color: var(--muted);
+}
+
 .error {
   margin: 0;
   padding: 0.75rem 1rem;
@@ -340,8 +851,8 @@ td div + div {
   padding: 0 0.3rem;
 }
 
-/* Phones show one week at a time, with buttons to step between weeks. */
-.week-nav {
+/* Phones show one week, or one setup step, at a time, with buttons to move between them. */
+.pager {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -349,7 +860,7 @@ td div + div {
   font-weight: 600;
 }
 
-.week-nav button {
+.pager button {
   display: grid;
   place-items: center;
   width: 2.75rem;
@@ -362,7 +873,7 @@ td div + div {
   cursor: pointer;
 }
 
-.week-nav svg {
+.pager svg {
   width: 1.5rem;
   height: 1.5rem;
   fill: none;
@@ -372,13 +883,13 @@ td div + div {
   stroke-linejoin: round;
 }
 
-.week-nav button:disabled {
+.pager button:disabled {
   color: var(--faint);
   border-color: var(--rule);
   cursor: default;
 }
 
 /* With one week showing, the table fills the width. */
-.week-nav + .plan {
+.pager + .plan {
   width: 100%;
 }

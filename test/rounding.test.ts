@@ -95,7 +95,7 @@ test('roundWeight with smart treats the weight as one set', () => {
   assert.equal(roundWeight(146.5, 'smart'), 147.5)
 })
 
-test('the default strategy is smart, and is one of the strategies', () => {
-  assert.equal(DEFAULT_STRATEGY, 'smart')
+test('the default strategy is closest, and is one of the strategies', () => {
+  assert.equal(DEFAULT_STRATEGY, 'closest')
   assert.ok(strategies.includes(DEFAULT_STRATEGY))
 })

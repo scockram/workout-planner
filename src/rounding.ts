@@ -7,7 +7,7 @@ export const STEP = 2.5
 // In dropdown order. The default comes first.
 export const strategies: Strategy[] = ['smart', 'closest', 'floor', 'ceiling']
 
-export const DEFAULT_STRATEGY: Strategy = 'smart'
+export const DEFAULT_STRATEGY: Strategy = 'closest'
 
 const toStep: Record<Exclude<Strategy, 'smart'>, (value: number) => number> = {
   closest: Math.round, // halfway rounds up

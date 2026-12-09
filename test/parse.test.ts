@@ -9,7 +9,7 @@ const mainLift = (program: Program, day: number, week: number) => mainLiftBy(pro
 
 test('bench_3x_basic.program', async (t) => {
   const text = readFileSync(
-    new URL('../src/programs/bench_3x_basic.program', import.meta.url),
+    new URL('../src/programs/001_bench_3x_basic.program', import.meta.url),
     'utf8',
   )
   const program = parse(text)
@@ -202,7 +202,7 @@ test('lists are expanded in place, are never lifts, and can be declared after us
 
 test('bench_3x_advanced.program name and lifts', () => {
   const p = parse(
-    readFileSync(new URL('../src/programs/bench_3x_advanced.program', import.meta.url), 'utf8'),
+    readFileSync(new URL('../src/programs/002_bench_3x_advanced.program', import.meta.url), 'utf8'),
   )
   assert.equal(p.name, 'Bench 3x Advanced')
   const all = ['Bench Press', 'OHP', 'Incline DB Press']
@@ -263,7 +263,7 @@ test('front matter errors name the line and the rule', () => {
 
 test('bench_3x_basic.program name and lifts', () => {
   const p = parse(
-    readFileSync(new URL('../src/programs/bench_3x_basic.program', import.meta.url), 'utf8'),
+    readFileSync(new URL('../src/programs/001_bench_3x_basic.program', import.meta.url), 'utf8'),
   )
   assert.equal(p.name, 'Bench 3x Basic')
   assert.deepEqual(p.lifts, [
@@ -306,7 +306,15 @@ test('Week alone means Day 1, and only in a one-day program', () => {
 })
 
 test('deadlift_1x_basic.program parses', () => {
-  const p = parse(readFileSync(new URL('../src/programs/deadlift_1x_basic.program', import.meta.url), 'utf8'))
+  const p = parse(readFileSync(new URL('../src/programs/003_deadlift_1x_basic.program', import.meta.url), 'utf8'))
   assert.deepEqual(p.days.map((d) => d.weeks.length), [4])
   assert.deepEqual(p.days[0].weeks[3].lines[0].blocks, [{ sets: 1, reps: 1, note: 'MAX', percent: 105 }])
+})
+
+test('a program has at most 7 days, and an eighth is an error on its first header', () => {
+  const days = (numbers: number[]) => lines(...numbers.flatMap((n) => [`Day ${n}: Week 1`, 'Lift: 5']))
+  assert.equal(parse(days([1, 2, 3, 4, 5, 6, 7])).days.length, 7)
+  assert.throws(() => parse(days([1, 2, 3, 4, 5, 6, 7, 8])), /line 15: .*7 days/)
+  // The eighth day by number, wherever its header is in the file.
+  assert.throws(() => parse(days([9, 1, 2, 3, 4, 5, 6, 7])), /line 1: .*Day 9/)
 })

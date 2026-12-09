@@ -51,11 +51,26 @@ export interface Program {
   days: ProgramDay[]
 }
 
+/** Program day -> real day (1-7). See Layout in specs/PROGRAM.md. */
+export type Layout = Record<number, number>
+
+/** A program chosen by the user, with where its days go in the week. */
+export interface SelectedProgram {
+  id: string
+  program: Program
+  layout: Layout
+}
+
 export interface PlannedLine {
+  /** The id of the program the line comes from. */
+  program: string
+  /** The day of that program the line comes from. */
+  programDay: number
   label: string
   blocks: PlannedBlock[]
 }
 export interface PlannedDay {
+  /** The real day, 1-7. */
   day: number
   lines: PlannedLine[]
 }
