@@ -4,7 +4,7 @@ import { plan } from './plan.ts'
 import { DEFAULT_STRATEGY, STEP, strategies } from './rounding.ts'
 import { loadSettings, saveSettings } from './settings.ts'
 import { displayNames, liftName, liftRows, maxesByLabel, resolveChoice } from './lifts.ts'
-import type { Choice, Plan, PlannedBlock, Program, Strategy, Theme } from './types.ts'
+import type { Choice, PlannedBlock, PlannedWeek, Program, Results, Strategy, Theme } from './types.ts'
 import type { Settings } from './settings.ts'
 
 // querySelector that throws instead of returning null: the markup is ours, so a miss is a bug.
@@ -31,6 +31,8 @@ const state: Required<Omit<Settings, 'theme'>> & { theme?: Theme } = {
   rounding: saved.rounding ?? DEFAULT_STRATEGY,
   fullControl: saved.fullControl ?? false,
   choices: saved.choices ?? {},
+  results: saved.results ?? {},
+  weeks: saved.weeks ?? {},
   showSettings: saved.showSettings ?? true,
   theme: saved.theme, // undefined follows the system setting
 }
@@ -38,6 +40,7 @@ const save = () => saveSettings(localStorage, state)
 
 const app = query<HTMLElement>(document, '#app')
 app.innerHTML = `
+  <div id="plan"></div>
   <details id="settings">
     <summary><span class="switch"></span>Show configuration</summary>
     <div class="panel">
@@ -50,12 +53,9 @@ app.innerHTML = `
         <input id="full-control" type="checkbox" role="switch" /><span class="switch"></span>Show all the options
       </label>
       <div class="lifts" id="extra-lifts"></div>
+      <label class="toggle"><input id="dark" type="checkbox" role="switch" /><span class="switch"></span>Dark mode</label>
     </div>
   </details>
-  <div id="plan"></div>
-  <footer>
-    <label class="toggle"><input id="dark" type="checkbox" role="switch" /><span class="switch"></span>Dark mode</label>
-  </footer>
 `
 
 const programSelect = query<HTMLSelectElement>(app, '#program')
@@ -86,18 +86,79 @@ function el<K extends keyof HTMLElementTagNameMap>(
   return Object.assign(node, attrs)
 }
 
-const scheme = ({ sets, reps, amrap }: PlannedBlock) => `${sets}x${reps}${amrap ? '*' : ''}`
-const formatBlock = (block: PlannedBlock) =>
-  block.weight === undefined ? scheme(block) : `${scheme(block)} ${block.weight}kg`
+const weightText = ({ weight }: PlannedBlock) => (weight === undefined ? '' : ` ${weight}kg`)
+const scheme = ({ sets, reps, amrap }: PlannedBlock) => `${sets}x${reps}${amrap ? '+' : ''}`
+
+let editing: string | null = null // the key of the AMRAP whose reps are being typed, if any
+
+// An AMRAP shows as text. Clicking it swaps its reps for a box to type the reps done; Enter or leaving the box
+// records them, Escape drops the change, and an empty box forgets the result. A recorded result is bold, and
+// green when it reached the target.
+function amrapBlock(block: PlannedBlock, key: string, description: string): HTMLElement {
+  const done = state.results[state.program]?.[key]
+  const rest = `${block.amrap ? '+' : ''}${weightText(block)}`
+
+  if (editing === key) {
+    const input = el('input', undefined, {
+      type: 'number', min: '0', step: '1', className: 'reps', value: String(done ?? ''),
+    })
+    input.ariaLabel = description
+    let finished = false
+    const finish = (record: boolean) => {
+      if (finished) return
+      finished = true
+      if (record) {
+        const byKey = (state.results[state.program] ??= {})
+        const reps = Number(input.value)
+        if (input.value === '' || !Number.isInteger(reps) || reps < 0) delete byKey[key]
+        else byKey[key] = reps
+        save()
+      }
+      editing = null
+      renderPlan()
+    }
+    input.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') finish(true)
+      else if (event.key === 'Escape') finish(false)
+    })
+    input.addEventListener('blur', () => finish(true))
+    const line = el('div')
+    line.append(`${block.sets}x`, input, rest)
+    queueMicrotask(() => {
+      input.focus()
+      input.select()
+    })
+    return line
+  }
+
+  const button = el('button', undefined, { type: 'button', className: 'amrap' })
+  button.title = 'Record the reps you did'
+  if (done === undefined) button.classList.add('pending')
+  button.ariaLabel = `${description}: ${scheme(block)}${weightText(block)}${done === undefined ? '' : `, ${done} reps done`}`
+  const reps = el('span', String(done ?? block.reps))
+  if (done !== undefined) {
+    reps.className = done >= block.reps ? 'done success' : 'done'
+  }
+  button.append(`${block.sets}x`, reps, rest)
+  button.addEventListener('click', () => {
+    editing = key
+    renderPlan()
+  })
+  const line = el('div')
+  line.append(button)
+  return line
+}
 
 // One table: Lift down the left, a column per week. Each day opens with a full-width heading row,
 // then a row per lift. A cell holds that lift's blocks for that week.
-function planTable({ weeks }: Plan, names: Map<string, string>): HTMLTableElement {
+function planTable(weeks: PlannedWeek[], names: Map<string, string>, header = true): HTMLTableElement {
   const dayNumbers = [...new Set(weeks.flatMap((w) => w.days.map((d) => d.day)))].sort((a, b) => a - b)
 
   const table = el('table', undefined, { className: 'plan' })
-  const head = table.appendChild(el('thead')).appendChild(el('tr'))
-  head.append(el('th', 'Lift'), ...weeks.map(({ week }) => el('th', `Week ${week}`)))
+  if (header) {
+    const head = table.appendChild(el('thead')).appendChild(el('tr'))
+    head.append(el('th', 'Lift'), ...weeks.map(({ week }) => el('th', `Week ${week}`)))
+  }
 
   const body = table.appendChild(el('tbody'))
   for (const day of dayNumbers) {
@@ -114,7 +175,14 @@ function planTable({ weeks }: Plan, names: Map<string, string>): HTMLTableElemen
       for (const d of dayByWeek) {
         const line = d?.lines.find((l) => l.label === label)
         const cell = row.appendChild(el('td'))
-        for (const block of line?.blocks ?? []) cell.append(el('div', formatBlock(block)))
+        for (const block of line?.blocks ?? []) {
+          if (block.key === undefined) {
+            cell.append(el('div', scheme(block) + weightText(block)))
+            continue
+          }
+          const week = weeks[dayByWeek.indexOf(d)].week
+          cell.append(amrapBlock(block, block.key, `Reps done, week ${week} day ${day}`))
+        }
       }
     }
   }
@@ -157,12 +225,12 @@ function renderLifts() {
 
       const select = row.appendChild(el('label', label)).appendChild(el('select'))
       lift.options.forEach((name, i) => select.add(new Option(name, String(i))))
-      if (lift.custom) select.add(new Option('Custom…', String(customIndex)))
+      select.add(new Option('Custom…', String(customIndex)))
       select.selectedIndex = choice.custom === undefined ? lift.options.indexOf(choice.option) : customIndex
 
       select.addEventListener('change', () => {
         const i = select.selectedIndex
-        choices[label] = lift.custom && i === customIndex ? { custom: '' } : { option: lift.options[i] }
+        choices[label] = i === customIndex ? { custom: '' } : { option: lift.options[i] }
         save()
         renderLifts()
         renderPlan()
@@ -201,7 +269,50 @@ function renderPlan() {
   }
   if (!program) return
   const names = displayNames(program, state.choices[state.program] ?? {})
-  output.append(planTable(plan(program, maxesByLabel(program, names, state.maxes), state.rounding), names))
+  const { weeks } = plan(program, maxesByLabel(program, names, state.maxes), state.rounding, state.results[state.program])
+
+  // On a phone one week shows at a time, with buttons to move between weeks. Elsewhere, every week.
+  if (!phone.matches || weeks.length === 0) {
+    output.append(planTable(weeks, names))
+    return
+  }
+  const selected = Math.max(0, Math.min(state.weeks[state.program] ?? 0, weeks.length - 1))
+  output.append(weekNav(weeks, selected), planTable([weeks[selected]], names, false))
+}
+
+const phone = matchMedia('(max-width: 40rem)') // keep in step with the phone rule in style.css
+
+// Drawn, not typed: the ‹ › characters sit off-centre in a button.
+function chevron(left: boolean): SVGSVGElement {
+  const ns = 'http://www.w3.org/2000/svg'
+  const svg = document.createElementNS(ns, 'svg')
+  svg.setAttribute('viewBox', '0 0 24 24')
+  svg.setAttribute('aria-hidden', 'true')
+  const path = document.createElementNS(ns, 'path')
+  path.setAttribute('d', left ? 'M15 5 8 12l7 7' : 'm9 5 7 7-7 7')
+  svg.append(path)
+  return svg
+}
+
+function weekNav(weeks: PlannedWeek[], selected: number): HTMLElement {
+  const nav = el('div', undefined, { className: 'week-nav' })
+  const go = (by: number) => {
+    state.weeks[state.program] = selected + by
+    save()
+    renderPlan()
+  }
+  const previous = el('button', undefined, { type: 'button', disabled: selected === 0 })
+  previous.append(chevron(true))
+  previous.ariaLabel = 'Previous week'
+  previous.addEventListener('click', () => go(-1))
+  const next = el('button', undefined, { type: 'button', disabled: selected === weeks.length - 1 })
+  next.append(chevron(false))
+  next.ariaLabel = 'Next week'
+  next.addEventListener('click', () => go(1))
+  const title = el('span', `Week ${weeks[selected].week}`)
+  title.setAttribute('aria-live', 'polite')
+  nav.append(previous, title, next)
+  return nav
 }
 
 for (const id of ids) programSelect.add(new Option(programNames.get(id), id))
@@ -242,6 +353,7 @@ darkBox.addEventListener('change', () => {
   applyTheme()
 })
 systemDark.addEventListener('change', applyTheme)
+phone.addEventListener('change', renderPlan)
 
 applyTheme()
 

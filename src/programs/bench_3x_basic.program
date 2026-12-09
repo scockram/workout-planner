@@ -1,8 +1,8 @@
 # 4 week block
 
 Name: Bench 3x Basic
-Main Lift*: Bench Press, OHP, Incline DB Press, *custom
-Accessory 1: Barbell Curl, *custom
+Main Lift*: Bench Press, OHP, Incline DB Press
+Accessory 1: Barbell Curl
 ---
 
 Day 1: Week 1/2/3/4
@@ -16,7 +16,7 @@ Main Lift: 1x8 50%, 1x6 60%, 2x4 70%, 2x3 80% /
            1x5 50%, 1x4 60%, 1x3 70%, 2x3 75%, 2x2 80%
 
 Day 3: Week 1-3
-Main Lift: 1x9* 80%
+Main Lift: 1x9+ 80% success:increase-max
 
 Day 3: Week 4
-Main Lift: 1x5* 85%
+Main Lift: 1x5+ 85% success:increase-max

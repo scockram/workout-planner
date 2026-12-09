@@ -1,9 +1,10 @@
 // DSL text -> Program. The grammar and rules live in specs/PROGRAM.md.
 
+import { actionNames, TRIGGERS } from './actions.ts'
 import type { Block, Lift, Program, ProgramDay } from './types.ts'
 
 const HEADER = /^day\s+(\d+)\s*:\s*week\s+(.+)$/i
-const BLOCK = /^(?:(\d+)x)?(\d+)(\*)?(?:\s+(\d+(?:\.\d+)?)%)?$/
+const BLOCK = /^(?:(\d+)x)?(\d+)(\+)?(?:\s+(\d+(?:\.\d+)?)%)?(?:\s+([\w-]+):([\w-]+))?$/
 
 class ProgramSyntaxError extends Error {
   line: number
@@ -76,9 +77,11 @@ function joinContinuations(raw: Entry[]): Entry[] {
   return joined
 }
 
-// "Name: Text" and "Label[*]: Option, Option, *custom" lines -> { name, lifts: [{ lift, line }] }
+// "Name: Text", "Label[*]: Option, Option" and "List[]: Option, Option" lines -> { name, lifts: [{ lift, line }] }
+// A list ("Lifts[]") is never returned: references to it are expanded in place.
 function parseFrontMatter(entries: Entry[]): { name?: string; lifts: { lift: Lift; line: number }[] } {
   const found: { lift: Lift; line: number }[] = []
+  const lists = new Map<string, { options: string[]; line: number }>() // lower-cased name -> raw options
   let name: { text: string; line: number } | null = null
   for (const { no, text } of entries) {
     const colon = text.indexOf(':')
@@ -98,28 +101,71 @@ function parseFrontMatter(entries: Entry[]): { name?: string; lifts: { lift: Lif
     if (!label) {
       throw new ProgramSyntaxError(no, `expected "<label>[*]: <option>, …", got "${text}" (missing label)`)
     }
+    const options = parseOptions(no, label, text.slice(colon + 1))
+
+    if (label.endsWith('[]')) {
+      const listName = label.slice(0, -2).trim()
+      if (primary || listName.endsWith('*')) throw new ProgramSyntaxError(no, `list "${label}" cannot be primary, lists are never shown`)
+      if (!listName) throw new ProgramSyntaxError(no, 'a list needs a name before "[]"')
+      const earlier = lists.get(listName.toLowerCase())
+      if (earlier) throw new ProgramSyntaxError(no, `list "${listName}[]" already defined at line ${earlier.line}`)
+      lists.set(listName.toLowerCase(), { options, line: no })
+      continue
+    }
+
     const earlier = found.find((f) => f.lift.label === label)
     if (earlier) {
       throw new ProgramSyntaxError(no, `lift "${label}" already defined at line ${earlier.line}`)
     }
-
-    const lift: Lift = { label, options: [] }
-    for (const part of text.slice(colon + 1).split(',')) {
-      const option = part.trim()
-      if (option === '*custom') lift.custom = true
-      else if (option.startsWith('*')) {
-        throw new ProgramSyntaxError(no, `unknown special word "${option}" (only "*custom" exists)`)
-      } else if (option === '') {
-        throw new ProgramSyntaxError(no, `"${label}" has an empty option`)
-      } else lift.options.push(option)
-    }
-    if (lift.options.length === 0) {
-      throw new ProgramSyntaxError(no, `"${label}" needs at least one option besides *custom`)
-    }
+    const lift: Lift = { label, options }
     if (primary) lift.primary = true
     found.push({ lift, line: no })
   }
+
+  for (const { lift, line } of found) {
+    lift.options = expandOptions(line, lift.options, lists, [])
+    if (lift.options.length === 0) {
+      throw new ProgramSyntaxError(line, `"${lift.label}" needs at least one option`)
+    }
+  }
+  for (const [listName, { options, line }] of lists) {
+    if (expandOptions(line, options, lists, [listName]).length === 0) {
+      throw new ProgramSyntaxError(line, `list "${listName}[]" needs at least one option`)
+    }
+  }
   return { name: name?.text, lifts: found }
+}
+
+// "A, B, Lifts[]" -> ["A", "B", "Lifts[]"]. References stay as written until expandOptions.
+function parseOptions(no: number, label: string, text: string): string[] {
+  return text.split(',').map((part) => {
+    const option = part.trim()
+    if (option === '*custom') {
+      throw new ProgramSyntaxError(no, '"*custom" is gone: every lift lets the user type their own name')
+    }
+    if (option.startsWith('*')) throw new ProgramSyntaxError(no, `unknown special word "${option}"`)
+    if (option === '') throw new ProgramSyntaxError(no, `"${label}" has an empty option`)
+    return option
+  })
+}
+
+// Replaces each "Name[]" with that list's options, in place. `path` is the lists being expanded, to catch cycles.
+function expandOptions(
+  no: number,
+  options: string[],
+  lists: Map<string, { options: string[]; line: number }>,
+  path: string[],
+): string[] {
+  return options.flatMap((option) => {
+    if (!option.endsWith('[]')) return [option]
+    const key = option.slice(0, -2).trim().toLowerCase()
+    const list = lists.get(key)
+    if (!list) throw new ProgramSyntaxError(no, `list "${option}" is not defined in the front matter`)
+    if (path.includes(key)) {
+      throw new ProgramSyntaxError(no, `list "${option}" refers to itself (${[...path, key].map((k) => `${k}[]`).join(' -> ')})`)
+    }
+    return expandOptions(list.line, list.options, lists, [...path, key])
+  })
 }
 
 function parseHeader(no: number, content: string): Section {
@@ -190,12 +236,17 @@ function parseBlock(no: number, block: string): Block {
   if (/^(?:\d+x)?\d+\s*-\s*\d+/.test(block)) {
     throw new ProgramSyntaxError(no, `"${block}": rep ranges are not supported, write one number`)
   }
+  if (/^(?:\d+x)?\d+\*/.test(block)) {
+    throw new ProgramSyntaxError(no, `"${block}": AMRAP is written with "+", like "${block.replace('*', '+')}"`)
+  }
   const match = BLOCK.exec(block)
-  if (!match) throw new ProgramSyntaxError(no, `cannot read "${block}" as [sets x] reps [*] [percent %]`)
+  if (!match) {
+    throw new ProgramSyntaxError(no, `cannot read "${block}" as [sets x] reps [+] [percent %] [success:action]`)
+  }
 
   const sets = match[1] === undefined ? 1 : Number(match[1])
   const reps = Number(match[2])
-  const amrap = match[3] === '*'
+  const amrap = match[3] === '+'
   const percent = match[4] === undefined ? undefined : Number(match[4])
 
   if (sets < 1) throw new ProgramSyntaxError(no, `"${block}": sets must be at least 1`)
@@ -204,13 +255,24 @@ function parseBlock(no: number, block: string): Block {
     const pct = percent === undefined ? '' : ` ${match[4]}%`
     throw new ProgramSyntaxError(
       no,
-      `"${block}" is ambiguous, use "${sets - 1}x${reps}${pct}, 1x${reps}*${pct}"`,
+      `"${block}" is ambiguous, use "${sets - 1}x${reps}${pct}, 1x${reps}+${pct}"`,
     )
+  }
+  const [, , , , , trigger, action] = match
+  if (trigger !== undefined) {
+    if (!TRIGGERS.includes(trigger)) {
+      throw new ProgramSyntaxError(no, `"${block}": unknown trigger "${trigger}" (use ${TRIGGERS.join(', ')})`)
+    }
+    if (!actionNames.includes(action)) {
+      throw new ProgramSyntaxError(no, `"${block}": unknown action "${action}" (use ${actionNames.join(', ')})`)
+    }
+    if (!amrap) throw new ProgramSyntaxError(no, `"${block}": ${trigger}:${action} needs an AMRAP block, add "+" after the reps`)
   }
 
   const result: Block = { sets, reps }
   if (percent !== undefined) result.percent = percent
   if (amrap) result.amrap = true
+  if (action !== undefined) result.onSuccess = action
   return result
 }
 

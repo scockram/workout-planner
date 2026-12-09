@@ -9,17 +9,23 @@ export interface Block {
   reps: number
   percent?: number
   amrap?: true
+  /** The name of an action (see actions.ts) to run when the AMRAP succeeds. */
+  onSuccess?: string
 }
 
 /** A Block in a Plan: weight is set when the block has a percent and the lift has a max. */
 export interface PlannedBlock extends Block {
   weight?: number
+  /** Set on AMRAP blocks: where the user's recorded reps are looked up. */
+  key?: string
 }
+
+/** Reps the user recorded for AMRAPs, by key. */
+export type Results = Record<string, number>
 
 export interface Lift {
   label: string
   options: string[]
-  custom?: boolean
   primary?: boolean
 }
 

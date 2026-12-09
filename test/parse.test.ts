@@ -49,10 +49,10 @@ test('bench_3x_basic.program', async (t) => {
 
   await t.test('day 3 sections merge, with AMRAP', () => {
     assert.deepEqual(mainLift(program, 3, 1), [
-      { sets: 1, reps: 9, percent: 80, amrap: true },
+      { sets: 1, reps: 9, percent: 80, amrap: true, onSuccess: 'increase-max' },
     ])
     assert.deepEqual(mainLift(program, 3, 4), [
-      { sets: 1, reps: 5, percent: 85, amrap: true },
+      { sets: 1, reps: 5, percent: 85, amrap: true, onSuccess: 'increase-max' },
     ])
   })
 
@@ -68,7 +68,7 @@ test('comments are stripped', () => {
 })
 
 test('block shorthand', () => {
-  const p = parse(lines('Day 1: Week 1/2/3/4', 'Main Lift: 5 50% / 5* 50% / 12 / 3x5 77.5%'))
+  const p = parse(lines('Day 1: Week 1/2/3/4', 'Main Lift: 5 50% / 5+ 50% / 12 / 3x5 77.5%'))
   assert.deepEqual(mainLift(p, 1, 1), [{ sets: 1, reps: 5, percent: 50 }])
   assert.deepEqual(mainLift(p, 1, 2), [{ sets: 1, reps: 5, percent: 50, amrap: true }])
   assert.deepEqual(mainLift(p, 1, 3), [{ sets: 1, reps: 12 }])
@@ -135,7 +135,11 @@ test('different labels in the same day and week are kept in file order', () => {
 
 test('errors name the line and the rule', () => {
   const cases = [
-    ['3x5* is ambiguous', lines('Day 1: Week 1', 'Lift: 3x5* 80%'), /line 2: .*"3x5\* 80%".*"2x5 80%, 1x5\* 80%"/],
+    ['3x5+ is ambiguous', lines('Day 1: Week 1', 'Lift: 3x5+ 80%'), /line 2: .*"3x5\+ 80%".*"2x5 80%, 1x5\+ 80%"/],
+    ['star for AMRAP', lines('Day 1: Week 1', 'Lift: 1x5* 80%'), /line 2: .*"1x5\+ 80%"/],
+    ['action without AMRAP', lines('Day 1: Week 1', 'Lift: 1x5 80% success:increase-max'), /line 2: .*needs an AMRAP/],
+    ['unknown action', lines('Day 1: Week 1', 'Lift: 1x5+ success:explode'), /line 2: .*unknown action "explode".*increase-max/],
+    ['unknown trigger', lines('Day 1: Week 1', 'Lift: 1x5+ failure:increase-max'), /line 2: .*unknown trigger "failure".*success/],
     ['rep range', lines('Day 1: Week 1', 'Lift: 4x10-12'), /line 2: .*range/i],
     ['wrong entry count', lines('Day 1: Week 1-4', 'Lift: 1x1 / 2x2 / 3x3'), /line 2: .*3 entries.*expected 1 or 4/],
     ['duplicate label', lines('Day 3: Week 1-3', 'Lift: 1x1', 'Day 3: Week 3', 'Lift: 2x2'), /line 4: .*already defined at line 2/],
@@ -156,7 +160,7 @@ test('errors name the line and the rule', () => {
 
 test('errors report the line a continued line started on', () => {
   assert.throws(
-    () => parse(lines('Day 1: Week 1-2', 'Lift: 1x1 /', '  3x5*')),
+    () => parse(lines('Day 1: Week 1-2', 'Lift: 1x1 /', '  3x5+')),
     /line 2:/,
   )
 })
@@ -164,7 +168,7 @@ test('errors report the line a continued line started on', () => {
 test('front matter declares lift options', () => {
   const p = parse(lines(
     '# options',
-    'Main Lift*: Bench Press, OHP, *custom # shown by default',
+    'Main Lift*: Bench Press, OHP # shown by default',
     'Accessory 1: Barbell Curl',
     '---',
     '',
@@ -173,10 +177,40 @@ test('front matter declares lift options', () => {
     'Accessory 1: 4x12',
   ))
   assert.deepEqual(p.lifts, [
-    { label: 'Main Lift', options: ['Bench Press', 'OHP'], custom: true, primary: true },
+    { label: 'Main Lift', options: ['Bench Press', 'OHP'], primary: true },
     { label: 'Accessory 1', options: ['Barbell Curl'] },
   ])
   assert.deepEqual(p.days.map((d) => d.day), [1])
+})
+
+test('lists are expanded in place, are never lifts, and can be declared after use', () => {
+  const p = parse(lines(
+    'Main*: Squat, Lifts[], Deadlift',
+    'Lifts[]: Bench Press, More[] # not a lift, needs no body line',
+    'more[]: OHP',
+    'Aux: lifts[]',
+    '---',
+    'Day 1: Week 1',
+    'Main: 5',
+    'Aux: 5',
+  ))
+  assert.deepEqual(p.lifts, [
+    { label: 'Main', options: ['Squat', 'Bench Press', 'OHP', 'Deadlift'], primary: true },
+    { label: 'Aux', options: ['Bench Press', 'OHP'] },
+  ])
+})
+
+test('bench_3x_advanced.program name and lifts', () => {
+  const p = parse(
+    readFileSync(new URL('../src/programs/bench_3x_advanced.program', import.meta.url), 'utf8'),
+  )
+  assert.equal(p.name, 'Bench 3x Advanced')
+  const all = ['Bench Press', 'OHP', 'Incline DB Press']
+  assert.deepEqual(p.lifts, [
+    { label: 'Main Lift', options: all, primary: true },
+    { label: 'Aux Lift', options: all, primary: true },
+    { label: 'Accessory 1', options: ['Barbell Curl'] },
+  ])
 })
 
 test('no front matter means no lifts and no name', () => {
@@ -196,7 +230,7 @@ test('front matter names the program, and Name is never a lift', () => {
 
 test('body errors keep their file line numbers after front matter', () => {
   assert.throws(
-    () => parse(lines('Lift: A, B', '---', 'Day 1: Week 1', 'Lift: 3x5*')),
+    () => parse(lines('Lift: A, B', '---', 'Day 1: Week 1', 'Lift: 3x5+')),
     /line 4: /,
   )
 })
@@ -205,7 +239,15 @@ test('front matter errors name the line and the rule', () => {
   const body = ['---', 'Day 1: Week 1', 'Lift: 1x1']
   const cases = [
     ['unknown special word', lines('Lift: A, *other', ...body), /line 1: .*\*other/],
-    ['no options', lines('Lift: *custom', ...body), /line 1: .*option/],
+    ['old *custom word', lines('Lift: A, *custom', ...body), /line 1: .*\*custom/],
+    ['no options', lines('Lift: ', ...body), /line 1: .*empty/i],
+    ['undefined list', lines('Lift: Nope[]', ...body), /line 1: .*"Nope\[\]".*not defined/],
+    ['duplicate list', lines('L[]: A', 'l[]: B', 'Lift: L[]', ...body), /line 2: .*already defined at line 1/],
+    ['unnamed list', lines('[]: A', 'Lift: A', ...body), /line 1: .*name/],
+    ['primary list', lines('L*[]: A', 'Lift: L[]', ...body), /line 1: .*primary/],
+    ['self-referencing list', lines('L[]: A, L[]', 'Lift: L[]', ...body), /line 1: .*refers to itself/],
+    ['list cycle', lines('A[]: B[]', 'B[]: A[]', 'Lift: A[]', ...body), /refers to itself.*a\[\] -> b\[\] -> a\[\]/],
+    ['cycle in an unused list', lines('A[]: B[]', 'B[]: A[]', 'Lift: X', ...body), /refers to itself/],
     ['empty option', lines('Lift: A,, B', ...body), /line 1: .*empty/i],
     ['missing label', lines(': A', ...body), /line 1: .*label/i],
     ['duplicate label', lines('Lift: A', 'Lift*: B', ...body), /line 2: .*already defined at line 1/],
@@ -228,9 +270,16 @@ test('bench_3x_basic.program name and lifts', () => {
     {
       label: 'Main Lift',
       options: ['Bench Press', 'OHP', 'Incline DB Press'],
-      custom: true,
       primary: true,
     },
-    { label: 'Accessory 1', options: ['Barbell Curl'], custom: true },
+    { label: 'Accessory 1', options: ['Barbell Curl'] },
+  ])
+})
+
+test('an AMRAP takes an action, with or without a percent', () => {
+  const p = parse(lines('Day 1: Week 1', 'Lift: 1x5+ success:increase-max, 1x9+ 80%'))
+  assert.deepEqual(p.days[0].weeks[0].lines[0].blocks, [
+    { sets: 1, reps: 5, amrap: true, onSuccess: 'increase-max' },
+    { sets: 1, reps: 9, percent: 80, amrap: true },
   ])
 })

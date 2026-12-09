@@ -91,3 +91,19 @@ test('whether settings are shown round-trips, and a non-boolean is dropped', () 
   assert.deepEqual(loadSettings(storage), { showSettings: false })
   assert.deepEqual(loadSettings(fakeStorage({ 'wo-planner': JSON.stringify({ showSettings: 'no' }) })), {})
 })
+
+test('results round-trip, and junk reps are dropped', () => {
+  const storage = fakeStorage()
+  saveSettings(storage, { results: { stupid: { '1.1.Main Lift.0': 8 } } })
+  assert.deepEqual(loadSettings(storage), { results: { stupid: { '1.1.Main Lift.0': 8 } } })
+  const junk = fakeStorage({ 'wo-planner': JSON.stringify({ results: { a: { x: 'many', y: -1, z: 1.5, w: 3 }, b: 7 } }) })
+  assert.deepEqual(loadSettings(junk), { results: { a: { w: 3 } } })
+})
+
+test('the selected week round-trips, and junk is dropped', () => {
+  const storage = fakeStorage()
+  saveSettings(storage, { weeks: { stupid: 2 } })
+  assert.deepEqual(loadSettings(storage), { weeks: { stupid: 2 } })
+  const junk = fakeStorage({ 'wo-planner': JSON.stringify({ weeks: { a: -1, b: 'two', c: 1.5, d: 3 } }) })
+  assert.deepEqual(loadSettings(junk), { weeks: { d: 3 } })
+})

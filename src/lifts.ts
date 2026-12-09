@@ -7,7 +7,7 @@ export const defaultChoice = (lift: Lift): Choice => ({ option: lift.options[0] 
 
 // Keeps a valid saved choice, otherwise falls back to the default.
 export function resolveChoice(lift: Lift, choice?: Choice): Choice {
-  if (lift.custom && typeof choice?.custom === 'string') return { custom: choice.custom }
+  if (typeof choice?.custom === 'string') return { custom: choice.custom }
   if (choice?.option !== undefined && lift.options.includes(choice.option)) return { option: choice.option }
   return defaultChoice(lift)
 }

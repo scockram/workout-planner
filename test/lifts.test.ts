@@ -5,7 +5,7 @@ import {
   defaultChoice, resolveChoice, liftName, shownLifts, displayNames, maxLabels, liftRows, maxesByLabel,
 } from '../src/lifts.ts'
 
-const main = { label: 'Main Lift', options: ['Bench Press', 'OHP'], custom: true, primary: true }
+const main = { label: 'Main Lift', options: ['Bench Press', 'OHP'], primary: true }
 const curl = { label: 'Accessory 1', options: ['Barbell Curl'] }
 const program = { lifts: [main, curl], days: [] }
 
@@ -23,8 +23,8 @@ test('a stale or missing choice falls back to the default', () => {
   assert.deepEqual(resolveChoice(main, undefined), { option: 'Bench Press' })
 })
 
-test('custom is ignored for a lift that does not offer it', () => {
-  assert.deepEqual(resolveChoice(curl, { custom: 'x' }), { option: 'Barbell Curl' })
+test('every lift accepts a custom choice', () => {
+  assert.deepEqual(resolveChoice(curl, { custom: 'x' }), { custom: 'x' })
 })
 
 test('lift names', () => {
