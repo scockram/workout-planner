@@ -86,6 +86,7 @@ function el<K extends keyof HTMLElementTagNameMap>(
   return Object.assign(node, attrs)
 }
 
+const noteText = ({ note }: PlannedBlock) => (note === undefined ? '' : ` (${note})`)
 const weightText = ({ weight }: PlannedBlock) => (weight === undefined ? '' : ` ${weight}kg`)
 const scheme = ({ sets, reps, amrap }: PlannedBlock) => `${sets}x${reps}${amrap ? '+' : ''}`
 
@@ -96,7 +97,7 @@ let editing: string | null = null // the key of the AMRAP whose reps are being t
 // green when it reached the target.
 function amrapBlock(block: PlannedBlock, key: string, description: string): HTMLElement {
   const done = state.results[state.program]?.[key]
-  const rest = `${block.amrap ? '+' : ''}${weightText(block)}`
+  const rest = `${block.amrap ? '+' : ''}${noteText(block)}${weightText(block)}`
 
   if (editing === key) {
     const input = el('input', undefined, {
@@ -134,7 +135,7 @@ function amrapBlock(block: PlannedBlock, key: string, description: string): HTML
   const button = el('button', undefined, { type: 'button', className: 'amrap' })
   button.title = 'Record the reps you did'
   if (done === undefined) button.classList.add('pending')
-  button.ariaLabel = `${description}: ${scheme(block)}${weightText(block)}${done === undefined ? '' : `, ${done} reps done`}`
+  button.ariaLabel = `${description}: ${scheme(block)}${noteText(block)}${weightText(block)}${done === undefined ? '' : `, ${done} reps done`}`
   const reps = el('span', String(done ?? block.reps))
   if (done !== undefined) {
     reps.className = done >= block.reps ? 'done success' : 'done'
@@ -177,7 +178,7 @@ function planTable(weeks: PlannedWeek[], names: Map<string, string>, header = tr
         const cell = row.appendChild(el('td'))
         for (const block of line?.blocks ?? []) {
           if (block.key === undefined) {
-            cell.append(el('div', scheme(block) + weightText(block)))
+            cell.append(el('div', scheme(block) + noteText(block) + weightText(block)))
             continue
           }
           const week = weeks[dayByWeek.indexOf(d)].week
@@ -208,12 +209,12 @@ function loadProgram() {
 function renderLifts() {
   liftsEl.replaceChildren()
   extraLiftsEl.replaceChildren()
-  fullControlLabel.hidden = !program || program.lifts.every((lift) => lift.primary)
+  fullControlLabel.hidden = true // TEMPORARY: every lift is shown, the switch is hidden
   fullControlBox.checked = state.fullControl
   if (!program) return
 
   const choices: Record<string, Choice> = (state.choices[state.program] ??= {})
-  for (const { label, lift, needsMax, extra } of liftRows(program, state.fullControl)) {
+  for (const { label, lift, needsMax, extra } of liftRows(program, true)) {
     const nameNow = () => (lift ? liftName(lift, choices[label]) : label)
     const row = (extra ? extraLiftsEl : liftsEl).appendChild(el('div', undefined, { className: 'lift' }))
     let maxBox: HTMLInputElement | null = null

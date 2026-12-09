@@ -7,6 +7,8 @@ export type Theme = 'light' | 'dark'
 export interface Block {
   sets: number
   reps: number
+  /** Free text shown next to the block, written in brackets after the reps. */
+  note?: string
   percent?: number
   amrap?: true
   /** The name of an action (see actions.ts) to run when the AMRAP succeeds. */

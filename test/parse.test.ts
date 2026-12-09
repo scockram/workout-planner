@@ -283,3 +283,30 @@ test('an AMRAP takes an action, with or without a percent', () => {
     { sets: 1, reps: 9, percent: 80, amrap: true },
   ])
 })
+
+test('a note in brackets follows the reps and is kept', () => {
+  const p = parse(lines('Day 1: Week 1', 'Lift: 6x3(EMOM) 60%, 1x1( MAX )+ success:increase-max, 5'))
+  assert.deepEqual(p.days[0].weeks[0].lines[0].blocks, [
+    { sets: 6, reps: 3, note: 'EMOM', percent: 60 },
+    { sets: 1, reps: 1, note: 'MAX', amrap: true, onSuccess: 'increase-max' },
+    { sets: 1, reps: 5 },
+  ])
+  assert.throws(() => parse(lines('Day 1: Week 1', 'Lift: 5()')), /line 2: .*empty/)
+  assert.throws(() => parse(lines('Day 1: Week 1', 'Lift: 5(a, b)')), /line 2: /)
+})
+
+test('Week alone means Day 1, and only in a one-day program', () => {
+  const p = parse(lines('Week 1-2', 'Lift: 5', 'Day 1: Week 3', 'Lift: 3', 'week 4', 'Lift: 1'))
+  assert.deepEqual(p.days.map((d) => [d.day, d.weeks.map((w) => w.week)]), [[1, [1, 2, 3, 4]]])
+  assert.throws(
+    () => parse(lines('Day 2: Week 1', 'Lift: 5', 'Week 2', 'Lift: 5')),
+    /line 3: .*Day 2/,
+  )
+  assert.throws(() => parse(lines('Week 1/1', 'Lift: 5')), /line 1: .*twice/)
+})
+
+test('deadlift_1x_basic.program parses', () => {
+  const p = parse(readFileSync(new URL('../src/programs/deadlift_1x_basic.program', import.meta.url), 'utf8'))
+  assert.deepEqual(p.days.map((d) => d.weeks.length), [4])
+  assert.deepEqual(p.days[0].weeks[3].lines[0].blocks, [{ sets: 1, reps: 1, note: 'MAX', percent: 105 }])
+})

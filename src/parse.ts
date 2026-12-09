@@ -4,7 +4,8 @@ import { actionNames, TRIGGERS } from './actions.ts'
 import type { Block, Lift, Program, ProgramDay } from './types.ts'
 
 const HEADER = /^day\s+(\d+)\s*:\s*week\s+(.+)$/i
-const BLOCK = /^(?:(\d+)x)?(\d+)(\+)?(?:\s+(\d+(?:\.\d+)?)%)?(?:\s+([\w-]+):([\w-]+))?$/
+const WEEK_HEADER = /^week\s+(\d[\d\s/-]*)$/i // shorthand for Day 1, no colon
+const BLOCK = /^(?:(\d+)x)?(\d+)(?:\(([^()]*)\))?(\+)?(?:\s+(\d+(?:\.\d+)?)%)?(?:\s+([\w-]+):([\w-]+))?$/
 
 class ProgramSyntaxError extends Error {
   line: number
@@ -26,8 +27,15 @@ export function parse(text: string): Program {
   const days: Days = new Map()
   const usedLabels = new Set<string>()
   let section: Section | null = null
+  let shorthand: number | null = null // line of the first "Week …" header
 
   for (const { no, text: content } of joinContinuations(body)) {
+    const short = WEEK_HEADER.exec(content)
+    if (short) {
+      shorthand ??= no
+      section = { day: 1, weeks: parseWeekList(no, short[1]) }
+      continue
+    }
     if (/^day\b/i.test(content)) {
       section = parseHeader(no, content)
       continue
@@ -36,6 +44,13 @@ export function parse(text: string): Program {
       throw new ProgramSyntaxError(no, `expected a "Day <n>: Week <weeks>" header before "${content}"`)
     }
     usedLabels.add(addLine(days, section, no, content))
+  }
+
+  if (shorthand !== null) {
+    const other = [...days.keys()].find((day) => day !== 1)
+    if (other !== undefined) {
+      throw new ProgramSyntaxError(shorthand, `"Week" without a day means Day 1, but the program also has Day ${other}`)
+    }
   }
 
   for (const { lift, line } of lifts) {
@@ -246,19 +261,22 @@ function parseBlock(no: number, block: string): Block {
 
   const sets = match[1] === undefined ? 1 : Number(match[1])
   const reps = Number(match[2])
-  const amrap = match[3] === '+'
-  const percent = match[4] === undefined ? undefined : Number(match[4])
+  const note = match[3]?.trim()
+  const amrap = match[4] === '+'
+  const percent = match[5] === undefined ? undefined : Number(match[5])
+
+  if (note === '') throw new ProgramSyntaxError(no, `"${block}": the note in brackets is empty`)
 
   if (sets < 1) throw new ProgramSyntaxError(no, `"${block}": sets must be at least 1`)
   if (reps < 1) throw new ProgramSyntaxError(no, `"${block}": reps must be at least 1`)
   if (amrap && sets > 1) {
-    const pct = percent === undefined ? '' : ` ${match[4]}%`
+    const pct = percent === undefined ? '' : ` ${match[5]}%`
     throw new ProgramSyntaxError(
       no,
       `"${block}" is ambiguous, use "${sets - 1}x${reps}${pct}, 1x${reps}+${pct}"`,
     )
   }
-  const [, , , , , trigger, action] = match
+  const [, , , , , , trigger, action] = match
   if (trigger !== undefined) {
     if (!TRIGGERS.includes(trigger)) {
       throw new ProgramSyntaxError(no, `"${block}": unknown trigger "${trigger}" (use ${TRIGGERS.join(', ')})`)
@@ -270,6 +288,7 @@ function parseBlock(no: number, block: string): Block {
   }
 
   const result: Block = { sets, reps }
+  if (note !== undefined) result.note = note
   if (percent !== undefined) result.percent = percent
   if (amrap) result.amrap = true
   if (action !== undefined) result.onSuccess = action

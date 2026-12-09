@@ -72,11 +72,13 @@ list     := name "[]" ":" option ("," option)*
 lift     := label ["*"] ":" option ("," option)*
 option   := text | name "[]"          # a reference to a list
 header   := "Day" n ":" "Week" weeklist
+          | "Week" weeklist             # shorthand for "Day 1: Week …", one-day programs only
 weeklist := item ("/" item)*          # "1/2/3/4", "1-4", "1-2/4"
 item     := n | n "-" m
 line     := label ":" entry ("/" entry)*
 entry    := block ("," block)*        # one entry = one week
-block    := [sets "x"] reps ["+"] [percent] [action]
+block    := [sets "x"] reps [note] ["+"] [percent] [action]
+note     := "(" text ")"               # shown to the user, e.g. 6x3(EMOM) 60%
 percent  := n "%"                     # decimals allowed: 77.5%
 action   := "success" ":" name        # name is one of the actions below, e.g. success:increase-max
 ```
@@ -109,6 +111,7 @@ action   := "success" ":" name        # name is one of the actions below, e.g. s
 **Sections**
 - A `Day … Week …` header opens a section. The section lasts until the next header.
 - A section's lines apply to the weeks named in its header.
+- A program with only one day can write `Week 1-4` instead of `Day 1: Week 1-4`. The two mean the same, can be mixed, and sections merge as usual. `Week` headers have no colon. If the program has any day other than 1, a `Week` header is an error that names its line, since it would be ambiguous.
 - `Day` and `Week` are case-insensitive: `day 1: week 1-4` is valid. A line is a header when it starts with the whole word `Day`, so a label like `Daylight Press` is still a label.
 - Day and week are numbers. `Day 1` is day `1`. Non-numeric day names are a parse error.
 - Sections merge by day number. A second `Day 3:` header adds weeks to the existing Day 3.
@@ -124,6 +127,7 @@ action   := "success" ":" name        # name is one of the actions below, e.g. s
 - The same label defined twice for the same day and week is an error.
 
 **Blocks**
+- A **note** is text in brackets straight after the reps: `6x3(EMOM) 60%`, `1x1(MAX) 105%`. It is shown to the user next to the block and has no other effect. It can be any text except `(`, `)`, `,`, `/` and `#`, which the DSL already uses, and cannot be empty.
 - `sets` defaults to 1: `5 50%` is `1x5 50%`, and `12` is `1x12`.
 - `+` marks AMRAP: reps is the target. Writing `*` for AMRAP is an error that says to use `+`.
 - `+` requires `sets == 1`. `3x5+` is an error. Write `2x5 50%, 1x5+ 50%` instead.
@@ -147,7 +151,7 @@ Examples:
 ## Program model (parser output)
 
 ```js
-/** @typedef {{ sets: number, reps: number, percent?: number, amrap?: true, onSuccess?: string }} Block */
+/** @typedef {{ sets: number, reps: number, note?: string, percent?: number, amrap?: true, onSuccess?: string }} Block */
 /** @typedef {{ label: string, blocks: Block[] }} Line */
 /** @typedef {{ week: number, lines: Line[] }} Week */
 /** @typedef {{ day: number, weeks: Week[] }} Day */
@@ -155,7 +159,7 @@ Examples:
 /** @typedef {{ name?: string, lifts: Lift[], days: Day[] }} Program */
 ```
 
-- `name`, `percent`, `amrap`, `onSuccess` and `primary` are omitted when absent, never `null` or `false`.
+- `name`, `note`, `percent`, `amrap`, `onSuccess` and `primary` are omitted when absent, never `null` or `false`.
 - `lifts` is in file order, and is `[]` when there is no front matter.
 - `plan` ignores `lifts`. Lift names are applied by the UI, which looks each placeholder label up in the user's choices.
 - Broadcast entries are expanded. Downstream code never sees the 1-entry shorthand.
@@ -211,6 +215,7 @@ Top to bottom: the plan; a **Show configuration** switch; and the configuration,
 - Choices live in `src/lifts.ts`. A saved choice that is no longer valid for the program falls back to the lift's first option.
 - Everything is remembered in `localStorage` under the key `wo-planner`, and restored on load (`src/settings.ts`): program (by id), rounding, show all the options, whether the configuration is shown, theme, each program's lift choices, the maxes by lift name, each program's AMRAP results by key, and each program's selected week on a phone. A saved program that no longer exists falls back to the first one in the dropdown. If storage is unavailable or holds junk, the app starts empty.
 - The plan shows as soon as a program is selected. A lift with no max shows its sets and reps without weights.
+- A block's note is shown in brackets after its sets and reps: `6x3 (EMOM) 60kg`.
 - Weights are shown exactly as `plan` returns them. The UI does no rounding or other logic of its own.
 - The whole plan is one table. Lift runs down the left, and each week is a column headed `Week 1`, `Week 2`, …. Days and weeks are in numeric order.
 - Each day opens with a full-width heading row, `Day 1`, followed by its lifts. A row is one lift on one day, and the Lift cell shows the chosen name, once, not in every cell.
