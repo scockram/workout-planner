@@ -1,9 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { parse } from '../src/parse.js'
+import { parse } from '../src/parse.ts'
 import {
   defaultChoice, resolveChoice, liftName, shownLifts, displayNames, maxLabels, liftRows, maxesByLabel,
-} from '../src/lifts.js'
+} from '../src/lifts.ts'
 
 const main = { label: 'Main Lift', options: ['Bench Press', 'OHP'], custom: true, primary: true }
 const curl = { label: 'Accessory 1', options: ['Barbell Curl'] }
@@ -44,7 +44,7 @@ test('display names map each label to its chosen name', () => {
   assert.equal(names.get('Accessory 1'), 'Barbell Curl')
 })
 
-const lines = (...l) => l.join('\n')
+const lines = (...l: string[]) => l.join('\n')
 const withPercents = parse(lines(
   'Main Lift*: Bench Press, OHP',
   'Accessory 1: Curl',
@@ -63,7 +63,7 @@ test('only lifts with percentages need a max', () => {
 })
 
 test('rows: primary lifts, then undeclared lifts that need a max, then the extra lifts', () => {
-  const summary = (rows) => rows.map((r) => [r.label, !!r.lift, r.needsMax, !!r.extra])
+  const summary = (rows: ReturnType<typeof liftRows>) => rows.map((r) => [r.label, !!r.lift, r.needsMax, !!r.extra])
   assert.deepEqual(summary(liftRows(withPercents, false)), [
     ['Main Lift', true, true, false],
     ['Undeclared', false, true, false],

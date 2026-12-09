@@ -1,12 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { loadSettings, saveSettings } from '../src/settings.js'
+import { loadSettings, saveSettings } from '../src/settings.ts'
 
-const fakeStorage = (initial = {}) => {
-  const data = { ...initial }
+const fakeStorage = (initial: Record<string, string> = {}) => {
+  const data: Record<string, string> = { ...initial }
   return {
-    getItem: (key) => (key in data ? data[key] : null),
-    setItem: (key, value) => { data[key] = String(value) },
+    getItem: (key: string) => (key in data ? data[key] : null),
+    setItem: (key: string, value: unknown) => { data[key] = String(value) },
   }
 }
 

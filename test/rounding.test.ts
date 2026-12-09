@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { STEP, strategies, DEFAULT_STRATEGY, roundWeight, roundBlock } from '../src/rounding.js'
+import type { Strategy } from '../src/types.ts'
+import { STEP, strategies, DEFAULT_STRATEGY, roundWeight, roundBlock } from '../src/rounding.ts'
 
 test('the step is 2.5kg and there are four strategies', () => {
   assert.equal(STEP, 2.5)
@@ -33,7 +34,7 @@ test('zero stays zero', () => {
 })
 
 test('an unknown strategy is an error', () => {
-  assert.throws(() => roundWeight(100, 'nearest'), /strategy/)
+  assert.throws(() => roundWeight(100, 'nearest' as Strategy), /strategy/)
 })
 
 test('floor, ceiling and closest keep every set at one weight', () => {
@@ -80,7 +81,7 @@ test('smart: lands as close to the exact work as any split can, ties to fewer ce
 
       const total = parts.reduce((n, p) => n + p.sets * p.weight, 0)
       const floor = Math.floor(weight / STEP) * STEP
-      const diff = (k) => Math.abs(sets * floor + k * STEP - sets * weight)
+      const diff = (k: number) => Math.abs(sets * floor + k * STEP - sets * weight)
       let best = 0
       for (let k = 1; k <= sets; k++) if (diff(k) < diff(best) - 1e-9) best = k
 

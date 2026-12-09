@@ -17,7 +17,7 @@ Programs live in `src/programs/`, one file each, with the extension `.program`. 
 - **Id** is the filename without the extension: `bench_3x_basic.program` has the id `bench_3x_basic`.
 - **Name** is what the user sees. It comes from the `Name:` line in the front matter, and falls back to the id when there is none.
 - **Adding a program** means dropping a file in the folder. There is no list to update.
-- **Loading** is in `src/programs/index.js`, which bundles every `*.program` file as raw text with Vite's glob import:
+- **Loading** is in `src/programs/index.ts`, which bundles every `*.program` file as raw text with Vite's glob import:
 
   ```js
   export const programs = Object.fromEntries(
@@ -28,8 +28,8 @@ Programs live in `src/programs/`, one file each, with the extension `.program`. 
   ```
 
   `programs` is `{ [id]: text }`.
-- **Using one** from `main.js`: `parse(programs.bench_3x_basic)`. Parsing happens at runtime, so a syntax error surfaces with its line number in the page.
-- The parser, `src/parse.js`, knows nothing about files. It takes text and returns a Program. Tests read `.program` files straight from disk.
+- **Using one** from `main.ts`: `parse(programs.bench_3x_basic)`. Parsing happens at runtime, so a syntax error surfaces with its line number in the page.
+- The parser, `src/parse.ts`, knows nothing about files. It takes text and returns a Program. Tests read `.program` files straight from disk.
 
 `bench_3x_basic.program` is the example below, and the parser's main fixture.
 
@@ -169,7 +169,7 @@ Examples:
 
 ## Rounding
 
-Weights are rounded to a multiple of 2.5kg (`STEP` in `src/rounding.js`). There are four strategies:
+Weights are rounded to a multiple of 2.5kg (`STEP` in `src/rounding.ts`). There are four strategies:
 
 - `closest`: the nearest multiple. A weight exactly halfway rounds up (146.25 becomes 147.5).
 - `floor`: the multiple at or below.
@@ -178,7 +178,7 @@ Weights are rounded to a multiple of 2.5kg (`STEP` in `src/rounding.js`). There 
 
   Example: 5x5 at 72kg is 360kg of work. 70kg and 72.5kg can match it exactly with 1 set at 70kg and 4 sets at 72.5kg. Halfway, 3x5 at 146.25kg would be 2 floor sets and 1 ceiling set (not 1 and 2).
 
-A weight already on a multiple is unchanged by every strategy, and `smart` does not split it. The division by the step is trimmed of float noise first, so an exact multiple never lands on the wrong side. The step is fixed for now, and `src/rounding.js` is the only place that knows it. `roundBlock(weight, sets, strategy)` returns the weights and how many sets use each: one part for the first three strategies, up to two for `smart`.
+A weight already on a multiple is unchanged by every strategy, and `smart` does not split it. The division by the step is trimmed of float noise first, so an exact multiple never lands on the wrong side. The step is fixed for now, and `src/rounding.ts` is the only place that knows it. `roundBlock(weight, sets, strategy)` returns the weights and how many sets use each: one part for the first three strategies, up to two for `smart`.
 
 ## UI
 
@@ -194,8 +194,8 @@ Top to bottom: a **Show configuration** switch; the configuration, which is a ro
 - A max belongs to the chosen lift's *name*, not the placeholder: it is stored under `Bench Press`, so switching `Main Lift` to `OHP` shows OHP's max, and switching back restores the bench max. Maxes are shared across programs. A blank custom name uses the placeholder label as the name.
 - A label with percentages but no front matter entry (e.g. `stupid.program`) still gets a row, with just its label and a max input.
 - By default only primary lifts get a dropdown. Turning on **Show all the options** shows a row for every other lift too, below the switch. The switch appears only when the program has non-primary lifts. Lifts whose row is hidden keep their choice, and the plan always uses every lift's choice. A hidden lift's max can't be edited, so a percent lift that has never been given a max shows no weights until Show all the options is turned on.
-- Choices live in `src/lifts.js`. A saved choice that is no longer valid for the program falls back to the lift's first option.
-- Everything is remembered in `localStorage` under the key `wo-planner`, and restored on load (`src/settings.js`): program (by id), rounding, show all the options, whether the configuration is shown, theme, each program's lift choices, and the maxes by lift name. A saved program that no longer exists falls back to the first one in the dropdown. If storage is unavailable or holds junk, the app starts empty.
+- Choices live in `src/lifts.ts`. A saved choice that is no longer valid for the program falls back to the lift's first option.
+- Everything is remembered in `localStorage` under the key `wo-planner`, and restored on load (`src/settings.ts`): program (by id), rounding, show all the options, whether the configuration is shown, theme, each program's lift choices, and the maxes by lift name. A saved program that no longer exists falls back to the first one in the dropdown. If storage is unavailable or holds junk, the app starts empty.
 - The plan shows as soon as a program is selected. A lift with no max shows its sets and reps without weights.
 - Weights are shown exactly as `plan` returns them. The UI does no rounding or other logic of its own.
 - The whole plan is one table. Lift runs down the left, and each week is a column headed `Week 1`, `Week 2`, …. Days and weeks are in numeric order.

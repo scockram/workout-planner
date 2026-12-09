@@ -1,14 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { parse } from '../src/parse.js'
+import { parse } from '../src/parse.ts'
+import type { Program } from '../src/types.ts'
 
-const lines = (...l) => l.join('\n')
-const mainLift = (program, day, week) =>
-  program.days
-    .find((d) => d.day === day)
-    .weeks.find((w) => w.week === week)
-    .lines.find((l) => l.label === 'Main Lift').blocks
+const lines = (...l: string[]) => l.join('\n')
+const mainLift = (program: Program, day: number, week: number) => mainLiftBy(program, 'Main Lift', day, week)
 
 test('bench_3x_basic.program', async (t) => {
   const text = readFileSync(
@@ -39,7 +36,7 @@ test('bench_3x_basic.program', async (t) => {
   await t.test('one entry is expanded to every week, without a percent', () => {
     for (const week of program.days[0].weeks) {
       const accessory = week.lines.find((l) => l.label === 'Accessory 1')
-      assert.deepEqual(accessory.blocks, [{ sets: 4, reps: 12 }])
+      assert.deepEqual(accessory!.blocks, [{ sets: 4, reps: 12 }])
     }
   })
 
@@ -106,11 +103,11 @@ test('continuation survives a comment after the slash', () => {
   assert.deepEqual(mainLiftBy(p, 'Lift', 1, 2), [{ sets: 2, reps: 2 }])
 })
 
-function mainLiftBy(program, label, day, week) {
+function mainLiftBy(program: Program, label: string, day: number, week: number) {
   return program.days
-    .find((d) => d.day === day)
-    .weeks.find((w) => w.week === week)
-    .lines.find((l) => l.label === label).blocks
+    .find((d) => d.day === day)!
+    .weeks.find((w) => w.week === week)!
+    .lines.find((l) => l.label === label)!.blocks
 }
 
 test('output is sorted numerically, whatever the file order', () => {
@@ -152,7 +149,7 @@ test('errors name the line and the rule', () => {
     ['backwards week range', lines('Day 1: Week 4-1', 'Lift: 1x1'), /line 1: /],
     ['missing label', lines('Day 1: Week 1', ': 1x1'), /line 2: .*label/i],
   ]
-  for (const [name, text, pattern] of cases) {
+  for (const [name, text, pattern] of cases as [string, string, RegExp][]) {
     assert.throws(() => parse(text), pattern, name)
   }
 })
@@ -217,7 +214,7 @@ test('front matter errors name the line and the rule', () => {
     ['name twice', lines('Name: A', 'Lift: B', 'NAME: C', ...body), /line 3: .*name already given at line 1/i],
     ['primary name', lines('Name*: A', ...body), /line 1: .*reserved/i],
   ]
-  for (const [name, text, pattern] of cases) {
+  for (const [name, text, pattern] of cases as [string, string, RegExp][]) {
     assert.throws(() => parse(text), pattern, name)
   }
 })

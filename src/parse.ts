@@ -1,27 +1,30 @@
 // DSL text -> Program. The grammar and rules live in specs/PROGRAM.md.
 
+import type { Block, Lift, Program, ProgramDay } from './types.ts'
+
 const HEADER = /^day\s+(\d+)\s*:\s*week\s+(.+)$/i
 const BLOCK = /^(?:(\d+)x)?(\d+)(\*)?(?:\s+(\d+(?:\.\d+)?)%)?$/
 
 class ProgramSyntaxError extends Error {
-  constructor(line, message) {
+  line: number
+
+  constructor(line: number, message: string) {
     super(`line ${line}: ${message}`)
     this.name = 'ProgramSyntaxError'
     this.line = line
   }
 }
 
-/** @returns {{ name?: string, lifts: object[], days: object[] }} */
-export function parse(text) {
+export function parse(text: string): Program {
   const stripped = stripComments(text)
   const divider = stripped.findIndex((line) => line.text === '---')
   const front = divider === -1 ? [] : stripped.slice(0, divider)
   const body = divider === -1 ? stripped : stripped.slice(divider + 1)
 
   const { name, lifts } = parseFrontMatter(front)
-  const days = new Map() // day -> week -> label -> { line, blocks }
-  const usedLabels = new Set()
-  let section = null // { day, weeks }
+  const days: Days = new Map()
+  const usedLabels = new Set<string>()
+  let section: Section | null = null
 
   for (const { no, text: content } of joinContinuations(body)) {
     if (/^day\b/i.test(content)) {
@@ -43,8 +46,15 @@ export function parse(text) {
   return { ...(name && { name }), lifts: lifts.map(({ lift }) => lift), ...toProgram(days) }
 }
 
+interface Entry {
+  no: number
+  text: string
+}
+type Section = { day: number; weeks: number[] }
+type Days = Map<number, Map<number, Map<string, { line: number; blocks: Block[] }>>> // day -> week -> label
+
 // Drops comments and blank lines. Each line keeps its number in the file.
-function stripComments(text) {
+function stripComments(text: string): Entry[] {
   return text
     .split(/\r?\n/)
     .map((line, i) => ({ no: i + 1, text: line.replace(/#.*$/, '').trim() }))
@@ -52,8 +62,8 @@ function stripComments(text) {
 }
 
 // Joins lines that end in "/". Each logical line keeps the number of the line it started on.
-function joinContinuations(raw) {
-  const joined = []
+function joinContinuations(raw: Entry[]): Entry[] {
+  const joined: Entry[] = []
   for (let i = 0; i < raw.length; i++) {
     let { no, text: content } = raw[i]
     while (content.endsWith('/')) {
@@ -67,9 +77,9 @@ function joinContinuations(raw) {
 }
 
 // "Name: Text" and "Label[*]: Option, Option, *custom" lines -> { name, lifts: [{ lift, line }] }
-function parseFrontMatter(entries) {
-  const found = []
-  let name = null // { text, line }
+function parseFrontMatter(entries: Entry[]): { name?: string; lifts: { lift: Lift; line: number }[] } {
+  const found: { lift: Lift; line: number }[] = []
+  let name: { text: string; line: number } | null = null
   for (const { no, text } of entries) {
     const colon = text.indexOf(':')
     const rawLabel = colon === -1 ? '' : text.slice(0, colon).trim()
@@ -93,7 +103,7 @@ function parseFrontMatter(entries) {
       throw new ProgramSyntaxError(no, `lift "${label}" already defined at line ${earlier.line}`)
     }
 
-    const lift = { label, options: [] }
+    const lift: Lift = { label, options: [] }
     for (const part of text.slice(colon + 1).split(',')) {
       const option = part.trim()
       if (option === '*custom') lift.custom = true
@@ -112,7 +122,7 @@ function parseFrontMatter(entries) {
   return { name: name?.text, lifts: found }
 }
 
-function parseHeader(no, content) {
+function parseHeader(no: number, content: string): Section {
   const match = HEADER.exec(content)
   if (!match) {
     throw new ProgramSyntaxError(no, `expected "Day <n>: Week <weeks>", got "${content}" (Day must be a number)`)
@@ -120,8 +130,8 @@ function parseHeader(no, content) {
   return { day: Number(match[1]), weeks: parseWeekList(no, match[2]) }
 }
 
-function parseWeekList(no, list) {
-  const weeks = []
+function parseWeekList(no: number, list: string): number[] {
+  const weeks: number[] = []
   for (const part of list.split('/')) {
     const item = part.trim()
     const range = /^(\d+)(?:\s*-\s*(\d+))?$/.exec(item)
@@ -137,7 +147,7 @@ function parseWeekList(no, list) {
   return weeks
 }
 
-function addLine(days, section, no, content) {
+function addLine(days: Days, section: Section, no: number, content: string): string {
   const colon = content.indexOf(':')
   const label = colon === -1 ? '' : content.slice(0, colon).trim()
   if (!label) throw new ProgramSyntaxError(no, `expected "<label>: <sets>", got "${content}" (missing label)`)
@@ -155,28 +165,28 @@ function addLine(days, section, no, content) {
     )
   }
 
-  if (!days.has(day)) days.set(day, new Map())
-  const dayWeeks = days.get(day)
+  const dayWeeks = days.get(day) ?? new Map()
+  days.set(day, dayWeeks)
   weeks.forEach((week, i) => {
-    if (!dayWeeks.has(week)) dayWeeks.set(week, new Map())
-    const lines = dayWeeks.get(week)
+    const lines = dayWeeks.get(week) ?? new Map()
+    dayWeeks.set(week, lines)
     if (lines.has(label)) {
       throw new ProgramSyntaxError(
         no,
-        `Day ${day} week ${week} "${label}" already defined at line ${lines.get(label).line}`,
+        `Day ${day} week ${week} "${label}" already defined at line ${lines.get(label)!.line}`,
       )
     }
     const entry = entries.length === 1 ? entries[0] : entries[i]
-    lines.set(label, { line: no, blocks: entry.map((block) => ({ ...block })) })
+    lines.set(label, { line: no, blocks: entry!.map((block) => ({ ...block })) })
   })
   return label
 }
 
-function parseEntry(no, entry) {
+function parseEntry(no: number, entry: string): Block[] {
   return entry.split(',').map((block) => parseBlock(no, block.trim()))
 }
 
-function parseBlock(no, block) {
+function parseBlock(no: number, block: string): Block {
   if (/^(?:\d+x)?\d+\s*-\s*\d+/.test(block)) {
     throw new ProgramSyntaxError(no, `"${block}": rep ranges are not supported, write one number`)
   }
@@ -198,15 +208,15 @@ function parseBlock(no, block) {
     )
   }
 
-  const result = { sets, reps }
+  const result: Block = { sets, reps }
   if (percent !== undefined) result.percent = percent
   if (amrap) result.amrap = true
   return result
 }
 
-const byNumber = ([a], [b]) => a - b
+const byNumber = ([a]: [number, unknown], [b]: [number, unknown]) => a - b
 
-function toProgram(days) {
+function toProgram(days: Days): { days: ProgramDay[] } {
   return {
     days: [...days].sort(byNumber).map(([day, weeks]) => ({
       day,

@@ -1,12 +1,21 @@
-import { programs } from './programs/index.js'
-import { parse } from './parse.js'
-import { plan } from './plan.js'
-import { DEFAULT_STRATEGY, STEP, strategies } from './rounding.js'
-import { loadSettings, saveSettings } from './settings.js'
-import { displayNames, liftName, liftRows, maxesByLabel, resolveChoice } from './lifts.js'
+import { programs } from './programs/index.ts'
+import { parse } from './parse.ts'
+import { plan } from './plan.ts'
+import { DEFAULT_STRATEGY, STEP, strategies } from './rounding.ts'
+import { loadSettings, saveSettings } from './settings.ts'
+import { displayNames, liftName, liftRows, maxesByLabel, resolveChoice } from './lifts.ts'
+import type { Choice, Plan, PlannedBlock, Program, Strategy, Theme } from './types.ts'
+import type { Settings } from './settings.ts'
+
+// querySelector that throws instead of returning null: the markup is ours, so a miss is a bug.
+function query<T extends Element>(root: ParentNode, selector: string): T {
+  const found = root.querySelector<T>(selector)
+  if (!found) throw new Error(`missing element ${selector}`)
+  return found
+}
 
 // The dropdown shows each program's name, falling back to its id (a broken program shows its id until fixed).
-const programName = (id) => {
+const programName = (id: string): string => {
   try {
     return parse(programs[id]).name ?? id
   } catch {
@@ -14,10 +23,10 @@ const programName = (id) => {
   }
 }
 const programNames = new Map(Object.keys(programs).map((id) => [id, programName(id)]))
-const ids = [...programNames.keys()].sort((a, b) => programNames.get(a).localeCompare(programNames.get(b)))
+const ids = [...programNames.keys()].sort((a, b) => programNames.get(a)!.localeCompare(programNames.get(b)!))
 const saved = loadSettings(localStorage)
-const state = {
-  program: ids.includes(saved.program) ? saved.program : ids[0],
+const state: Required<Omit<Settings, 'theme'>> & { theme?: Theme } = {
+  program: saved.program !== undefined && ids.includes(saved.program) ? saved.program : ids[0],
   maxes: saved.maxes ?? {},
   rounding: saved.rounding ?? DEFAULT_STRATEGY,
   fullControl: saved.fullControl ?? false,
@@ -27,7 +36,7 @@ const state = {
 }
 const save = () => saveSettings(localStorage, state)
 
-const app = document.querySelector('#app')
+const app = query<HTMLElement>(document, '#app')
 app.innerHTML = `
   <details id="settings">
     <summary><span class="switch"></span>Show configuration</summary>
@@ -49,15 +58,15 @@ app.innerHTML = `
   </footer>
 `
 
-const programSelect = app.querySelector('#program')
-const roundingSelect = app.querySelector('#rounding')
-const fullControlLabel = app.querySelector('#full-control-label')
-const fullControlBox = app.querySelector('#full-control')
-const liftsEl = app.querySelector('#lifts')
-const extraLiftsEl = app.querySelector('#extra-lifts')
-const output = app.querySelector('#plan')
-const settingsEl = app.querySelector('#settings')
-const darkBox = app.querySelector('#dark')
+const programSelect = query<HTMLSelectElement>(app, '#program')
+const roundingSelect = query<HTMLSelectElement>(app, '#rounding')
+const fullControlLabel = query<HTMLLabelElement>(app, '#full-control-label')
+const fullControlBox = query<HTMLInputElement>(app, '#full-control')
+const liftsEl = query<HTMLElement>(app, '#lifts')
+const extraLiftsEl = query<HTMLElement>(app, '#extra-lifts')
+const output = query<HTMLElement>(app, '#plan')
+const settingsEl = query<HTMLDetailsElement>(app, '#settings')
+const darkBox = query<HTMLInputElement>(app, '#dark')
 const systemDark = matchMedia('(prefers-color-scheme: dark)')
 
 // The CSS follows the system unless color-scheme is set on the root. A choice that matches the system is
@@ -67,19 +76,23 @@ function applyTheme() {
   darkBox.checked = (state.theme ?? (systemDark.matches ? 'dark' : 'light')) === 'dark'
 }
 
-function el(tag, text, attrs = {}) {
+function el<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  text?: string,
+  attrs: Partial<HTMLElementTagNameMap[K]> = {},
+): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag)
   if (text !== undefined) node.textContent = text
   return Object.assign(node, attrs)
 }
 
-const scheme = ({ sets, reps, amrap }) => `${sets}x${reps}${amrap ? '*' : ''}`
-const formatBlock = (block) =>
+const scheme = ({ sets, reps, amrap }: PlannedBlock) => `${sets}x${reps}${amrap ? '*' : ''}`
+const formatBlock = (block: PlannedBlock) =>
   block.weight === undefined ? scheme(block) : `${scheme(block)} ${block.weight}kg`
 
 // One table: Lift down the left, a column per week. Each day opens with a full-width heading row,
 // then a row per lift. A cell holds that lift's blocks for that week.
-function planTable({ weeks }, names) {
+function planTable({ weeks }: Plan, names: Map<string, string>): HTMLTableElement {
   const dayNumbers = [...new Set(weeks.flatMap((w) => w.days.map((d) => d.day)))].sort((a, b) => a - b)
 
   const table = el('table', undefined, { className: 'plan' })
@@ -108,8 +121,8 @@ function planTable({ weeks }, names) {
   return table
 }
 
-let program = null // the parsed selected program, or null if it has a syntax error
-let programError = null
+let program: Program | null = null // the parsed selected program, or null if it has a syntax error
+let programError: string | null = null
 
 function loadProgram() {
   try {
@@ -117,7 +130,7 @@ function loadProgram() {
     programError = null
   } catch (error) {
     program = null
-    programError = error.message
+    programError = error instanceof Error ? error.message : String(error)
   }
 }
 
@@ -131,11 +144,11 @@ function renderLifts() {
   fullControlBox.checked = state.fullControl
   if (!program) return
 
-  const choices = (state.choices[state.program] ??= {})
+  const choices: Record<string, Choice> = (state.choices[state.program] ??= {})
   for (const { label, lift, needsMax, extra } of liftRows(program, state.fullControl)) {
     const nameNow = () => (lift ? liftName(lift, choices[label]) : label)
     const row = (extra ? extraLiftsEl : liftsEl).appendChild(el('div', undefined, { className: 'lift' }))
-    let maxBox = null
+    let maxBox: HTMLInputElement | null = null
 
     if (!lift) row.append(el('span', label, { className: 'lift-name' }))
     else {
@@ -143,8 +156,8 @@ function renderLifts() {
       const customIndex = lift.options.length
 
       const select = row.appendChild(el('label', label)).appendChild(el('select'))
-      lift.options.forEach((name, i) => select.add(new Option(name, i)))
-      if (lift.custom) select.add(new Option('Custom…', customIndex))
+      lift.options.forEach((name, i) => select.add(new Option(name, String(i))))
+      if (lift.custom) select.add(new Option('Custom…', String(customIndex)))
       select.selectedIndex = choice.custom === undefined ? lift.options.indexOf(choice.option) : customIndex
 
       select.addEventListener('change', () => {
@@ -168,9 +181,11 @@ function renderLifts() {
 
     if (needsMax) {
       const maxLabel = row.appendChild(el('label', 'Max (kg)'))
-      maxBox = maxLabel.appendChild(el('input', undefined, { type: 'number', min: 0, step: 'any', value: state.maxes[nameNow()] ?? '' }))
-      maxBox.addEventListener('input', () => {
-        state.maxes[nameNow()] = maxBox.value
+      const box = (maxBox = maxLabel.appendChild(
+        el('input', undefined, { type: 'number', min: '0', step: 'any', value: state.maxes[nameNow()] ?? '' }),
+      ))
+      box.addEventListener('input', () => {
+        state.maxes[nameNow()] = box.value
         save()
         renderPlan()
       })
@@ -184,6 +199,7 @@ function renderPlan() {
     output.append(el('p', programError, { className: 'error' }))
     return
   }
+  if (!program) return
   const names = displayNames(program, state.choices[state.program] ?? {})
   output.append(planTable(plan(program, maxesByLabel(program, names, state.maxes), state.rounding), names))
 }
@@ -202,7 +218,7 @@ programSelect.addEventListener('change', () => {
 })
 
 roundingSelect.addEventListener('change', () => {
-  state.rounding = roundingSelect.value
+  state.rounding = roundingSelect.value as Strategy
   save()
   renderPlan()
 })

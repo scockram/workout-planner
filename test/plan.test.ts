@@ -1,10 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { parse } from '../src/parse.js'
-import { plan } from '../src/plan.js'
+import { parse } from '../src/parse.ts'
+import { plan } from '../src/plan.ts'
+import type { Strategy } from '../src/types.ts'
 
-const lines = (...l) => l.join('\n')
+const lines = (...l: string[]) => l.join('\n')
 
 test('weight is max * percent / 100, unrounded', () => {
   const p = plan(parse(lines('Day 1: Week 1', 'Lift: 5x5 72.5%')), { Lift: 201 })
@@ -77,7 +78,7 @@ test('bench_3x_basic with a main lift max of 200', () => {
 
 test('weights are rounded with the given strategy', () => {
   const program = parse(lines('Day 1: Week 1', 'Lift: 1x1 72.5%'))
-  const weightWith = (rounding) =>
+  const weightWith = (rounding?: Strategy) =>
     plan(program, { Lift: 201 }, rounding).weeks[0].days[0].lines[0].blocks[0].weight
   assert.equal(weightWith(undefined), 145.725)
   assert.equal(weightWith('floor'), 145)

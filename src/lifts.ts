@@ -1,32 +1,34 @@
 // A program's front matter lifts: which are shown, and what the user chose for each.
 // A choice is { option } (one of the lift's options) or { custom } (typed text).
 
-export const defaultChoice = (lift) => ({ option: lift.options[0] })
+import type { Choice, Lift, Program } from './types.ts'
+
+export const defaultChoice = (lift: Lift): Choice => ({ option: lift.options[0] })
 
 // Keeps a valid saved choice, otherwise falls back to the default.
-export function resolveChoice(lift, choice) {
+export function resolveChoice(lift: Lift, choice?: Choice): Choice {
   if (lift.custom && typeof choice?.custom === 'string') return { custom: choice.custom }
-  if (lift.options.includes(choice?.option)) return { option: choice.option }
+  if (choice?.option !== undefined && lift.options.includes(choice.option)) return { option: choice.option }
   return defaultChoice(lift)
 }
 
 // A blank custom entry falls back to the placeholder label.
-export function liftName(lift, choice) {
+export function liftName(lift: Lift, choice?: Choice): string {
   const resolved = resolveChoice(lift, choice)
   return resolved.custom === undefined ? resolved.option : resolved.custom.trim() || lift.label
 }
 
-export const shownLifts = (program, fullControl) =>
+export const shownLifts = (program: Program, fullControl: boolean): Lift[] =>
   program.lifts.filter((lift) => fullControl || lift.primary)
 
-/** @returns {Map<string, string>} placeholder label -> name to display */
-export function displayNames(program, choices) {
+/** Placeholder label -> name to display. */
+export function displayNames(program: Program, choices: Record<string, Choice>): Map<string, string> {
   return new Map(program.lifts.map((lift) => [lift.label, liftName(lift, choices[lift.label])]))
 }
 
-/** @returns {Set<string>} labels with at least one percentage block, in order of appearance */
-export function maxLabels(program) {
-  const labels = new Set()
+/** Labels with at least one percentage block, in order of appearance. */
+export function maxLabels(program: Program): Set<string> {
+  const labels = new Set<string>()
   for (const { weeks } of program.days) {
     for (const { lines } of weeks) {
       for (const { label, blocks } of lines) {
@@ -40,10 +42,17 @@ export function maxLabels(program) {
 // What to show per lift: primary lifts (with a dropdown), then undeclared labels that need a max
 // (just the max input), then, in full control, the other lifts, marked `extra`.
 // `needsMax` is true when the lift has percentages.
-export function liftRows(program, fullControl) {
+export interface LiftRow {
+  label: string
+  lift?: Lift
+  needsMax: boolean
+  extra?: true
+}
+
+export function liftRows(program: Program, fullControl: boolean): LiftRow[] {
   const needsMax = maxLabels(program)
   const declared = new Set(program.lifts.map((lift) => lift.label))
-  const row = (lift) => ({
+  const row = (lift: Lift): LiftRow => ({
     label: lift.label,
     lift,
     needsMax: needsMax.has(lift.label),
@@ -58,8 +67,12 @@ export function liftRows(program, fullControl) {
 }
 
 // Maxes are stored by the chosen lift's name, as the input's text. The plan wants them by label, as numbers.
-export function maxesByLabel(program, names, maxes) {
-  const result = {}
+export function maxesByLabel(
+  program: Program,
+  names: Map<string, string>,
+  maxes: Record<string, string>,
+): Record<string, number> {
+  const result: Record<string, number> = {}
   for (const label of maxLabels(program)) {
     const text = maxes[names.get(label) ?? label]
     const value = typeof text === 'string' && text.trim() !== '' ? Number(text) : NaN

@@ -6,7 +6,7 @@
     <title>Workout Planner</title>
     <link rel="stylesheet" href="/src/style.css" />
     <script>
-      // Apply a saved theme before first paint (see src/settings.js); main.js keeps it in sync after.
+      // Apply a saved theme before first paint (see src/settings.ts); main.ts keeps it in sync after.
       try {
         const theme = JSON.parse(localStorage.getItem('wo-planner'))?.theme
         if (theme === 'light' || theme === 'dark') document.documentElement.style.colorScheme = theme
@@ -15,6 +15,6 @@
   </head>
   <body>
     <div id="app"></div>
-    <script type="module" src="/src/main.js"></script>
+    <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
