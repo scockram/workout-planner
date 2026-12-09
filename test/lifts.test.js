@@ -62,20 +62,19 @@ test('only lifts with percentages need a max', () => {
   assert.deepEqual([...maxLabels(withPercents)], ['Main Lift', 'Accessory 2', 'Undeclared'])
 })
 
-test('rows: shown declared lifts, then undeclared lifts that need a max', () => {
-  assert.deepEqual(
-    liftRows(withPercents, false).map((r) => [r.label, !!r.lift, r.needsMax]),
-    [['Main Lift', true, true], ['Undeclared', false, true]],
-  )
-  assert.deepEqual(
-    liftRows(withPercents, true).map((r) => [r.label, !!r.lift, r.needsMax]),
-    [
-      ['Main Lift', true, true],
-      ['Accessory 1', true, false],
-      ['Accessory 2', true, true],
-      ['Undeclared', false, true],
-    ],
-  )
+test('rows: primary lifts, then undeclared lifts that need a max, then the extra lifts', () => {
+  const summary = (rows) => rows.map((r) => [r.label, !!r.lift, r.needsMax, !!r.extra])
+  assert.deepEqual(summary(liftRows(withPercents, false)), [
+    ['Main Lift', true, true, false],
+    ['Undeclared', false, true, false],
+  ])
+  assert.deepEqual(summary(liftRows(withPercents, true)), [
+    ['Main Lift', true, true, false],
+    ['Undeclared', false, true, false],
+    ['Accessory 1', true, false, true],
+    ['Accessory 2', true, true, true],
+  ])
+  assert.equal('extra' in liftRows(withPercents, true)[0], false)
 })
 
 test('maxes are looked up by chosen lift name, and passed on by label', () => {

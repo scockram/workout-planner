@@ -182,8 +182,19 @@ test('front matter declares lift options', () => {
   assert.deepEqual(p.days.map((d) => d.day), [1])
 })
 
-test('no front matter means no lifts', () => {
-  assert.deepEqual(parse(lines('Day 1: Week 1', 'Lift: 1x1')).lifts, [])
+test('no front matter means no lifts and no name', () => {
+  const p = parse(lines('Day 1: Week 1', 'Lift: 1x1'))
+  assert.deepEqual(p.lifts, [])
+  assert.equal('name' in p, false)
+})
+
+test('front matter names the program, and Name is never a lift', () => {
+  const body = ['---', 'Day 1: Week 1', 'Lift: 1x1']
+  assert.equal(parse(lines('Name:  Bench: 3x Basic  # comment', ...body)).name, 'Bench: 3x Basic')
+  const p = parse(lines('Lift: A', 'name: Later Is Fine', ...body))
+  assert.equal(p.name, 'Later Is Fine')
+  assert.deepEqual(p.lifts, [{ label: 'Lift', options: ['A'] }])
+  assert.equal('name' in parse(lines('Lift: A', ...body)), false)
 })
 
 test('body errors keep their file line numbers after front matter', () => {
@@ -202,16 +213,20 @@ test('front matter errors name the line and the rule', () => {
     ['missing label', lines(': A', ...body), /line 1: .*label/i],
     ['duplicate label', lines('Lift: A', 'Lift*: B', ...body), /line 2: .*already defined at line 1/],
     ['label unused by the body', lines('Main: A', ...body), /line 1: .*"Main".*no line/],
+    ['empty name', lines('Name:', ...body), /line 1: .*name.*empty/i],
+    ['name twice', lines('Name: A', 'Lift: B', 'NAME: C', ...body), /line 3: .*name already given at line 1/i],
+    ['primary name', lines('Name*: A', ...body), /line 1: .*reserved/i],
   ]
   for (const [name, text, pattern] of cases) {
     assert.throws(() => parse(text), pattern, name)
   }
 })
 
-test('bench_3x_basic.program lifts', () => {
+test('bench_3x_basic.program name and lifts', () => {
   const p = parse(
     readFileSync(new URL('../src/programs/bench_3x_basic.program', import.meta.url), 'utf8'),
   )
+  assert.equal(p.name, 'Bench 3x Basic')
   assert.deepEqual(p.lifts, [
     {
       label: 'Main Lift',

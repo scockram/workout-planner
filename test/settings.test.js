@@ -77,3 +77,17 @@ test('rounding round-trips, and an unknown strategy is dropped', () => {
     {},
   )
 })
+
+test('theme round-trips, and an unknown theme is dropped', () => {
+  const storage = fakeStorage()
+  saveSettings(storage, { theme: 'dark' })
+  assert.deepEqual(loadSettings(storage), { theme: 'dark' })
+  assert.deepEqual(loadSettings(fakeStorage({ 'wo-planner': JSON.stringify({ theme: 'sepia' }) })), {})
+})
+
+test('whether settings are shown round-trips, and a non-boolean is dropped', () => {
+  const storage = fakeStorage()
+  saveSettings(storage, { showSettings: false })
+  assert.deepEqual(loadSettings(storage), { showSettings: false })
+  assert.deepEqual(loadSettings(fakeStorage({ 'wo-planner': JSON.stringify({ showSettings: 'no' }) })), {})
+})

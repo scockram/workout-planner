@@ -15,6 +15,7 @@ The Program shape mirrors how the file is written. The Plan shape mirrors how th
 Programs live in `src/programs/`, one file each, with the extension `.program`. The file is DSL text and nothing else.
 
 - **Id** is the filename without the extension: `bench_3x_basic.program` has the id `bench_3x_basic`.
+- **Name** is what the user sees. It comes from the `Name:` line in the front matter, and falls back to the id when there is none.
 - **Adding a program** means dropping a file in the folder. There is no list to update.
 - **Loading** is in `src/programs/index.js`, which bundles every `*.program` file as raw text with Vite's glob import:
 
@@ -39,6 +40,7 @@ Programs live in `src/programs/`, one file each, with the extension `.program`. 
 ```
 # 4 week block
 
+Name: Bench 3x Basic
 Main Lift*: Bench Press, OHP, Incline DB Press, *custom
 Accessory 1: Barbell Curl, *custom
 ---
@@ -64,7 +66,9 @@ Main Lift: 1x5* 85%
 
 ```
 file     := [frontmatter "---"] section*
-frontmatter := (label ["*"] ":" option ("," option)*)*
+frontmatter := (name | lift)*
+name     := "Name" ":" text
+lift     := label ["*"] ":" option ("," option)*
 option   := text | "*custom"
 header   := "Day" n ":" "Week" weeklist
 weeklist := item ("/" item)*          # "1/2/3/4", "1-4", "1-2/4"
@@ -81,10 +85,11 @@ percent  := n "%"                     # decimals allowed: 77.5%
 
 **Front matter**
 - Front matter is optional. It is everything before the first line that is exactly `---`. A file with no `---` line has no front matter, and its first line starts the body.
-- It declares the **lifts** a program lets the user choose, one per line: `Main Lift*: Bench Press, OHP, *custom`.
+- `Name: Bench 3x Basic` gives the program its **name**. `Name` is case-insensitive and reserved: it is never a lift label, and `Name*:` is an error. The name is the rest of the line, trimmed, and must not be empty. At most one `Name:` line, anywhere in the front matter.
+- Every other line declares a **lift** the program lets the user choose: `Main Lift*: Bench Press, OHP, *custom`.
 - The label is a placeholder. It matches the lines of the body with the same label, and the chosen lift's name is shown in its place.
 - Options are comma separated. The first one is the default.
-- A `*` after the label makes the lift **primary**: its choice is shown to the user by default. Other lifts are shown only in full control mode (see UI).
+- A `*` after the label makes the lift **primary**: its choice is shown to the user by default. Other lifts are shown only when the user asks for all the options (see UI).
 - `*custom` is the one special word. It adds a choice that lets the user type their own name. A lift needs at least one option besides `*custom`. Any other `*word` is an error.
 - A label may be declared only once, and must match at least one line in the body. A lift that matches none is an error, since that is almost always a misspelling.
 - Body lines whose label is not declared are fine. They just show their label as written.
@@ -135,10 +140,10 @@ Examples:
 /** @typedef {{ week: number, lines: Line[] }} Week */
 /** @typedef {{ day: number, weeks: Week[] }} Day */
 /** @typedef {{ label: string, options: string[], custom?: true, primary?: true }} Lift */
-/** @typedef {{ lifts: Lift[], days: Day[] }} Program */
+/** @typedef {{ name?: string, lifts: Lift[], days: Day[] }} Program */
 ```
 
-- `percent`, `amrap`, `custom` and `primary` are omitted when absent, never `null` or `false`.
+- `name`, `percent`, `amrap`, `custom` and `primary` are omitted when absent, never `null` or `false`.
 - `lifts` is in file order, and is `[]` when there is no front matter.
 - `plan` ignores `lifts`. Lift names are applied by the UI, which looks each placeholder label up in the user's choices.
 - Broadcast entries are expanded. Downstream code never sees the 1-entry shorthand.
@@ -177,21 +182,25 @@ A weight already on a multiple is unchanged by every strategy, and `smart` does 
 
 ## UI
 
-Top to bottom: a **Program** dropdown, a **Rounding** dropdown, an optional **Full control** checkbox, one row per lift, then the plan. The plan re-renders on every change.
+Top to bottom: a **Show configuration** switch; the configuration, which is a row with the **Program** and **Rounding** dropdowns, the primary lift rows and the undeclared lift rows, an optional **Show all the options** switch, then the other lift rows; the plan; and a **Dark mode** switch at the very bottom. The plan re-renders on every change. There is no page title.
 
-- The Program dropdown has one option per id in `programs`, sorted.
+- The **Show configuration** switch shows and hides the configuration, which sits together in one box. They are shown on a first visit, and stay as the user left them after that. The plan is always shown.
+- **Dark mode** is low contrast, so it stays out of the way. It starts at the system setting. Ticking or unticking it overrides the system. A choice that matches the system is forgotten, so the page follows the system again.
+
+- The Program dropdown has one option per id in `programs`, showing the program's name, sorted by name. A program with a syntax error shows its id until it is fixed.
 - The **Rounding** dropdown offers Smart (the default, listed first), Closest, Floor and Ceiling, and applies to every weight in the plan. It is labelled with the step, `Rounding (2.5kg)`.
 - **Lift dropdowns** come from the program's front matter. Each lists the lift's options, plus `Custom…` when the lift has `*custom`. Choosing `Custom…` shows a text box. A blank custom name falls back to the placeholder label.
 - **Maxes are per lift.** Only lifts that have percentages need one, so a lift row has a **Max (kg)** input only if some block of that lift has a percent. Lifts without percentages (like `Accessory 1`) have none.
 - A max belongs to the chosen lift's *name*, not the placeholder: it is stored under `Bench Press`, so switching `Main Lift` to `OHP` shows OHP's max, and switching back restores the bench max. Maxes are shared across programs. A blank custom name uses the placeholder label as the name.
 - A label with percentages but no front matter entry (e.g. `stupid.program`) still gets a row, with just its label and a max input.
-- By default only primary lifts get a dropdown. Ticking **Full control** shows a dropdown for every lift. The checkbox appears only when the program has non-primary lifts. Lifts whose row is hidden keep their choice, and the plan always uses every lift's choice. A hidden lift's max can't be edited, so a percent lift that has never been given a max shows no weights until Full control is ticked.
+- By default only primary lifts get a dropdown. Turning on **Show all the options** shows a row for every other lift too, below the switch. The switch appears only when the program has non-primary lifts. Lifts whose row is hidden keep their choice, and the plan always uses every lift's choice. A hidden lift's max can't be edited, so a percent lift that has never been given a max shows no weights until Show all the options is turned on.
 - Choices live in `src/lifts.js`. A saved choice that is no longer valid for the program falls back to the lift's first option.
-- Everything is remembered in `localStorage` under the key `wo-planner`, and restored on load (`src/settings.js`): program, rounding, full control, each program's lift choices, and the maxes by lift name. A saved program that no longer exists falls back to the first one. If storage is unavailable or holds junk, the app starts empty.
+- Everything is remembered in `localStorage` under the key `wo-planner`, and restored on load (`src/settings.js`): program (by id), rounding, show all the options, whether the configuration is shown, theme, each program's lift choices, and the maxes by lift name. A saved program that no longer exists falls back to the first one in the dropdown. If storage is unavailable or holds junk, the app starts empty.
 - The plan shows as soon as a program is selected. A lift with no max shows its sets and reps without weights.
 - Weights are shown exactly as `plan` returns them. The UI does no rounding or other logic of its own.
-- The whole plan is one table. Day and Lift run down the left, and each week is a column. Days and weeks are in numeric order.
-- A row is one lift on one day. The Day cell spans that day's lifts, and the Lift cell shows the chosen name, once, not in every cell.
+- The whole plan is one table. Lift runs down the left, and each week is a column headed `Week 1`, `Week 2`, …. Days and weeks are in numeric order.
+- Each day opens with a full-width heading row, `Day 1`, followed by its lifts. A row is one lift on one day, and the Lift cell shows the chosen name, once, not in every cell.
+- On a narrow screen the weeks scroll sideways while the Lift column stays in place.
 - A day's lifts are listed in order of first appearance across its weeks.
 - A cell holds that lift's blocks for that week, one per line: `4x3 160kg` then `3x6 150kg`. They are plain lines, not a nested table.
 - Weights are always kg. Percentages are not shown.

@@ -37,18 +37,23 @@ export function maxLabels(program) {
   return labels
 }
 
-// What to show per lift: shown declared lifts (with a dropdown), then undeclared labels
-// that need a max (just the max input). `needsMax` is true when the lift has percentages.
+// What to show per lift: primary lifts (with a dropdown), then undeclared labels that need a max
+// (just the max input), then, in full control, the other lifts, marked `extra`.
+// `needsMax` is true when the lift has percentages.
 export function liftRows(program, fullControl) {
   const needsMax = maxLabels(program)
   const declared = new Set(program.lifts.map((lift) => lift.label))
+  const row = (lift) => ({
+    label: lift.label,
+    lift,
+    needsMax: needsMax.has(lift.label),
+    ...(!lift.primary && { extra: true }),
+  })
+  const shown = shownLifts(program, fullControl)
   return [
-    ...shownLifts(program, fullControl).map((lift) => ({
-      label: lift.label,
-      lift,
-      needsMax: needsMax.has(lift.label),
-    })),
+    ...shown.filter((lift) => lift.primary).map(row),
     ...[...needsMax].filter((label) => !declared.has(label)).map((label) => ({ label, needsMax: true })),
+    ...shown.filter((lift) => !lift.primary).map(row),
   ]
 }
 

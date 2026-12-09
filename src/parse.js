@@ -11,14 +11,14 @@ class ProgramSyntaxError extends Error {
   }
 }
 
-/** @returns {{ lifts: object[], days: object[] }} */
+/** @returns {{ name?: string, lifts: object[], days: object[] }} */
 export function parse(text) {
   const stripped = stripComments(text)
   const divider = stripped.findIndex((line) => line.text === '---')
   const front = divider === -1 ? [] : stripped.slice(0, divider)
   const body = divider === -1 ? stripped : stripped.slice(divider + 1)
 
-  const lifts = parseFrontMatter(front)
+  const { name, lifts } = parseFrontMatter(front)
   const days = new Map() // day -> week -> label -> { line, blocks }
   const usedLabels = new Set()
   let section = null // { day, weeks }
@@ -40,7 +40,7 @@ export function parse(text) {
     }
   }
 
-  return { lifts: lifts.map(({ lift }) => lift), ...toProgram(days) }
+  return { ...(name && { name }), lifts: lifts.map(({ lift }) => lift), ...toProgram(days) }
 }
 
 // Drops comments and blank lines. Each line keeps its number in the file.
@@ -66,14 +66,25 @@ function joinContinuations(raw) {
   return joined
 }
 
-// "Label[*]: Option, Option, *custom" -> [{ lift, line }]
+// "Name: Text" and "Label[*]: Option, Option, *custom" lines -> { name, lifts: [{ lift, line }] }
 function parseFrontMatter(entries) {
   const found = []
+  let name = null // { text, line }
   for (const { no, text } of entries) {
     const colon = text.indexOf(':')
     const rawLabel = colon === -1 ? '' : text.slice(0, colon).trim()
     const primary = rawLabel.endsWith('*')
     const label = primary ? rawLabel.slice(0, -1).trim() : rawLabel
+
+    if (label.toLowerCase() === 'name') {
+      if (primary) throw new ProgramSyntaxError(no, `"${label}" is reserved for the program name and cannot be a lift`)
+      if (name) throw new ProgramSyntaxError(no, `program name already given at line ${name.line}`)
+      const value = text.slice(colon + 1).trim()
+      if (!value) throw new ProgramSyntaxError(no, 'program name is empty')
+      name = { text: value, line: no }
+      continue
+    }
+
     if (!label) {
       throw new ProgramSyntaxError(no, `expected "<label>[*]: <option>, …", got "${text}" (missing label)`)
     }
@@ -98,7 +109,7 @@ function parseFrontMatter(entries) {
     if (primary) lift.primary = true
     found.push({ lift, line: no })
   }
-  return found
+  return { name: name?.text, lifts: found }
 }
 
 function parseHeader(no, content) {

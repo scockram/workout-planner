@@ -6,4 +6,4 @@ The DSL and the data models are the core of the app. Read [`specs/PROGRAM.md`](s
 
 # Styling
 
-Do not style anything for now. Just raw HTML.
+Read [`docs/LLM_UI_SMELLS.md`](docs/LLM_UI_SMELLS.md) before changing any markup, CSS, or user-facing copy, and follow it. All styling lives in `src/style.css`, built on the colour variables at its top; light and dark themes come from those variables, so new colours go there, never inline.

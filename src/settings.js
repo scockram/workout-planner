@@ -3,11 +3,14 @@
 
 import { strategies } from './rounding.js'
 
-const KEY = 'wo-planner'
+const KEY = 'wo-planner' // index.html reads the theme from this key before first paint
+
+// No saved theme means follow the system setting.
+const themes = ['light', 'dark']
 
 /**
  * @returns {{
- *   program?: string, fullControl?: boolean, rounding?: string, maxes?: Record<string, string>,
+ *   program?: string, fullControl?: boolean, rounding?: string, showSettings?: boolean, theme?: 'light' | 'dark', maxes?: Record<string, string>,
  *   choices?: Record<string, Record<string, { option: string } | { custom: string }>>
  * }}
  */
@@ -17,6 +20,8 @@ export function loadSettings(storage) {
     const settings = {}
     if (typeof saved?.program === 'string') settings.program = saved.program
     if (strategies.includes(saved?.rounding)) settings.rounding = saved.rounding
+    if (typeof saved?.showSettings === 'boolean') settings.showSettings = saved.showSettings
+    if (themes.includes(saved?.theme)) settings.theme = saved.theme
     if (typeof saved?.fullControl === 'boolean') settings.fullControl = saved.fullControl
     const maxes = cleanMaxes(saved?.maxes)
     if (maxes) settings.maxes = maxes
