@@ -6,13 +6,15 @@ import { board, cancelDragging, chipId } from './board.ts'
 import type { Chip } from './board.ts'
 import { DEFAULT_STRATEGY, STEP, strategies } from './rounding.ts'
 import { loadSettings, saveSettings } from './settings.ts'
+import { openWorkout, type WorkoutLine } from './workout.ts'
+import { repRuns, setReps } from './sets.ts'
 import { blockTable, scheme } from './export.ts'
 import { fromLink, toLink } from './share.ts'
 import type { Setup } from './share.ts'
 import { CUSTOM, formatCustom, parseCustom, withCustom } from './custom.ts'
 import type { CustomExercise } from './custom.ts'
 import { canBeNone, displayNames, liftName, liftRows, maxLabels, maxesByLabel, noneLabels, resolveChoice, withoutLifts } from './lifts.ts'
-import type { Choice, CustomDay, Layout, PlannedBlock, PlannedWeek, Program, Results, SelectedProgram, Strategy, Theme } from './types.ts'
+import type { Choice, CustomDay, Layout, PlannedBlock, PlannedDay, PlannedWeek, Program, Results, SelectedProgram, Strategy, Theme } from './types.ts'
 
 // querySelector that throws instead of returning null: the markup is ours, so a miss is a bug.
 function query<T extends Element>(root: ParentNode, selector: string): T {
@@ -406,6 +408,13 @@ function amrapBlock(block: PlannedBlock, program: string, key: string, descripti
 
 // A block with no percent has no weight of its own. After its reps comes a "kg" the user can click to record
 // the weight they used: the same box and keys as an AMRAP, but never required and never a success or a failure.
+// A block with no percent: its scheme, or the sets with reps recorded (see Workout mode), runs of equal reps joined.
+function recordedScheme(block: PlannedBlock, program: string): (Node | string)[] {
+  const runs = repRuns(setReps(block, state.results[program]))
+  if (runs.length === 0) return [`${scheme(block)} `]
+  return runs.flatMap((run) => [el('span', `${run.sets}x${run.reps}`, { className: run.reps >= block.reps ? 'done success' : 'done' }), ' '])
+}
+
 function weightBlock(block: PlannedBlock, program: string, key: string, description: string): HTMLElement {
   const done = state.results[program]?.[key]
   const note = () => (block.note === undefined ? [] : [noteElement(block.note, hintOf(program, block.note))])
@@ -436,7 +445,7 @@ function weightBlock(block: PlannedBlock, program: string, key: string, descript
       else if (event.key === 'Escape') finish(false)
     })
     input.addEventListener('blur', () => finish(true))
-    line.append(`${scheme(block)} `, input, 'kg', ...note())
+    line.append(...recordedScheme(block, program), input, 'kg', ...note())
     queueMicrotask(() => {
       input.focus()
       input.select()
@@ -457,8 +466,52 @@ function weightBlock(block: PlannedBlock, program: string, key: string, descript
     editing = editKey
     renderPlan()
   })
-  line.append(`${scheme(block)} `, button, ...note())
+  line.append(...recordedScheme(block, program), button, ...note())
   return line
+}
+
+// A real day's rows in training order: program order, then program day, then first appearance across the weeks.
+function dayRows(dayByWeek: (PlannedDay | undefined)[]) {
+  const rows: { program: string; programDay: number; label: string; order: number; seen: number }[] = []
+  for (const d of dayByWeek) {
+    for (const { program, programDay, label } of d?.lines ?? []) {
+      if (rows.some((r) => r.program === program && r.programDay === programDay && r.label === label)) continue
+      const order = program === CUSTOM ? state.programs.length : state.programs.indexOf(program) // custom exercises last
+      rows.push({ program, programDay, label, order, seen: rows.length })
+    }
+  }
+  return rows.sort((a, b) => a.order - b.order || a.programDay - b.programDay || a.seen - b.seen)
+}
+
+// The lines of a real day in one week of the plan as last drawn, in the order of the plan table.
+function workoutLines(realDay: number, week: number): WorkoutLine[] {
+  if (!drawn) return []
+  const days = drawn.weeks.map((w) => w.days.find((d) => d.day === realDay))
+  const day = drawn.weeks.find((w) => w.week === week)?.days.find((d) => d.day === realDay)
+  return dayRows(days).flatMap(({ program, programDay, label }) => {
+    const line = day?.lines.find((l) => l.program === program && l.programDay === programDay && l.label === label)
+    return line ? [{ program, name: drawn?.names.get(liftKey(program, label)) ?? label, blocks: line.blocks }] : []
+  })
+}
+
+// Workout mode for a day in a week.
+const ticks = new Map<string, boolean>() // sets ticked in workout mode; kept while the page is open, never saved
+function startWorkout(realDay: number, dayNumber: number, week: number) {
+  if (!drawn) return
+  openWorkout({
+    dayNumber,
+    week,
+    lines: (week) => workoutLines(realDay, week),
+    results: (program) => state.results[program],
+    record: (program, key, value) => {
+      const byKey = (state.results[program] ??= {})
+      if (value === undefined) delete byKey[key]
+      else byKey[key] = value
+      save()
+      renderPlan()
+    },
+    ticks,
+  })
 }
 
 // One table: lifts down the left, a column per week. Each real day opens with a full-width heading row,
@@ -477,21 +530,28 @@ function planTable(weeks: PlannedWeek[], names: Map<string, string>, dayNumbers:
   for (const realDay of realDays) {
     const dayByWeek = weeks.map(({ days }) => days.find((d) => d.day === realDay))
 
-    // Rows in training order: program order, then program day, then first appearance across the weeks.
-    const rows: { program: string; programDay: number; label: string; order: number; seen: number }[] = []
-    for (const d of dayByWeek) {
-      for (const { program, programDay, label } of d?.lines ?? []) {
-        if (rows.some((r) => r.program === program && r.programDay === programDay && r.label === label)) continue
-        const order = program === CUSTOM ? state.programs.length : state.programs.indexOf(program) // custom exercises last
-        rows.push({ program, programDay, label, order, seen: rows.length })
-      }
-    }
-    rows.sort((a, b) => a.order - b.order || a.programDay - b.programDay || a.seen - b.seen)
+    const rows = dayRows(dayByWeek)
 
-    const heading = body.appendChild(el('tr', undefined, { className: 'day' }))
-      .appendChild(el('th', undefined, { colSpan: weeks.length + 1, scope: 'colgroup' }))
-    heading.append(el('span', `Day ${dayNumbers.get(realDay)}`))
-    if (settingsEl.open && !state.trainee) heading.append(customSwitch(realDay, dayNumbers.get(realDay)!))
+    const dayNumber = dayNumbers.get(realDay)!
+    const headingRow = body.appendChild(el('tr', undefined, { className: 'day' }))
+    const track = (week: number) => el('button', 'Track', {
+      type: 'button', className: 'button track', ariaLabel: `Track day ${dayNumber}, week ${week}`, onclick: () => startWorkout(realDay, dayNumber, week),
+    })
+    if (!settingsEl.open && weeks.length > 1) {
+      // Not planning: a Track button in each week's column, where that week has the day.
+      headingRow.append(el('th', undefined, { scope: 'col' }))
+      headingRow.lastElementChild!.append(el('span', `Day ${dayNumber}`))
+      weeks.forEach(({ week }, i) => {
+        const cell = headingRow.appendChild(el('th', undefined, { scope: 'col' }))
+        if (dayByWeek[i]) cell.append(track(week))
+      })
+    } else {
+      const heading = headingRow.appendChild(el('th', undefined, { colSpan: weeks.length + 1, scope: 'colgroup' }))
+      heading.append(el('span', `Day ${dayNumber}`))
+      if (settingsEl.open && !state.trainee) heading.append(customSwitch(realDay, dayNumber))
+      // One week showing (a phone): its Track button ends the heading.
+      if (!settingsEl.open && dayByWeek[0]) heading.append(track(weeks[0].week))
+    }
 
     for (const { program, programDay, label } of rows) {
       const row = body.appendChild(el('tr'))
@@ -1004,7 +1064,7 @@ exportButton.addEventListener('click', async () => {
 // Export Block: the plan with what was recorded, as a Markdown table, copied (or shown to copy by hand).
 exportBlockButton.addEventListener('click', async () => {
   if (!drawn) return
-  const table = blockTable(drawn.weeks, drawn.names, drawn.dayNumbers, state.results)
+  const table = blockTable(drawn.weeks, drawn.names, drawn.dayNumbers, state.results, maxNames().map((name) => [name, state.maxes[name] ?? ''] as [string, string]))
   try {
     await navigator.clipboard.writeText(table)
     exportTable.hidden = true
@@ -1030,6 +1090,7 @@ newBlockButton.addEventListener('click', () => {
 
 function startNewBlock() {
   state.results = {}
+  ticks.clear()
   state.week = 0
   editing = null
   save()

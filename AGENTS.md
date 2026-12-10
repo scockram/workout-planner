@@ -6,7 +6,7 @@ The DSL and the data models are the core of the app. Read [`specs/PROGRAM.md`](s
 
 # Glossary
 
-Read [`GLOSSARY.md`](GLOSSARY.md) for the words used for the screen and the two modes (plan table, planning section, configuration panel, action buttons, planning-mode, trainer-mode, trainee-mode). Use them in code, copy and conversation.
+Read [`GLOSSARY.md`](GLOSSARY.md) for the words used for the screen and the two modes (plan table, planning section, configuration panel, action buttons, workout mode, planning-mode, trainer-mode, trainee-mode). Use them in code, copy and conversation.
 
 # Saved settings
 

@@ -20,16 +20,21 @@ const weeks: PlannedWeek[] = [{
 const names = new Map([['p:Main', 'Bench Press']])
 
 test('one row per block, with recorded reps and weights', () => {
-  const results = { p: { '1.1.Main.1': 11, '1.1.Acc.0': 22.5 }, custom: { '1.3.Curl.0': 15 } }
+  const results = { p: { '1.1.Main.1': 11, '1.1.Acc.0': 22.5, '1.1.Acc.0#0': 12, '1.1.Acc.0#1': 12, '1.1.Acc.0#2': 10 }, custom: { '1.3.Curl.0': 15 } }
   assert.equal(blockTable(weeks, names, new Map([[3, 1]]), results), [
     '| Week | Day | Exercise | Block | Weight | Done |',
     '| --- | --- | --- | --- | --- | --- |',
     '| 1 | 1 | Bench Press | 5x5 | 150kg |  |',
     '| 1 | 1 | Bench Press | 1x9+ (MAX) | 160kg | 11 |',
     '| 1 | 1 | Curl \\| bar | 3x8-12 | 15kg |  |',
-    '| 1 | 1 | Acc | 4x12 | 22.5kg |  |',
+    '| 1 | 1 | Acc | 4x12 | 22.5kg | 2x12 1x10 |',
     '',
   ].join('\n'))
+})
+
+test('the initial maxes come first, blank when not set', () => {
+  const table = blockTable(weeks, names, new Map([[3, 1]]), {}, [['Bench Press', '112.5'], ['Squat', ' ']])
+  assert.ok(table.startsWith('| Lift | Initial max |\n| --- | --- |\n| Bench Press | 112.5kg |\n| Squat |  |\n\n| Week |'))
 })
 
 test('nothing recorded leaves the weight and done blank', () => {

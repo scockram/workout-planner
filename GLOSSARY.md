@@ -24,6 +24,10 @@ _Avoid_: Toolbar, footer buttons
 The state of the app while the Plan switch is on, so the configuration panel and action buttons are shown. It is separate from trainer-mode and trainee-mode, and either can be in it. Some things need both: the plan table's per-day `Custom?` switches show only in planning-mode and trainer-mode.
 _Avoid_: Edit mode, settings open, configuration shown
 
+**Workout mode**:
+The full-screen view opened by a day's Track button, where the user records what they did on that day. Not to be confused with trainer-mode and trainee-mode.
+_Avoid_: Tracking mode, session view
+
 **Trainer-mode**:
 The default mode. The whole planning section is available, for someone who designs the plan.
 _Avoid_: Coach mode, edit mode, admin mode
