@@ -3,20 +3,34 @@
 export type Strategy = 'smart' | 'closest' | 'floor' | 'ceiling'
 export type Theme = 'light' | 'dark'
 
+/** Reps worked out from a variable: `[r-2]` is { variable: 'r', offset: -2 }. */
+export interface RepsFrom {
+  variable: string
+  offset: number
+}
+
 /** One "sets x reps" entry, as written in the program. */
 export interface Block {
   sets: number
-  reps: number
+  /** For an AMRAP, the target. */
+  reps: number | RepsFrom
+  /** The top of a rep range: `4x10-12` is reps 10, maxReps 12. Never with a percent or AMRAP. */
+  maxReps?: number
   /** Free text shown next to the block, written in brackets after the reps. */
   note?: string
   percent?: number
   amrap?: true
+  /** The variable an AMRAP's recorded reps go into: `[11+=>r]`. */
+  assign?: string
   /** The name of an action (see actions.ts) to run when the AMRAP succeeds. */
   onSuccess?: string
 }
 
 /** A Block in a Plan: weight is set when the block has a percent and the lift has a max. */
-export interface PlannedBlock extends Block {
+export interface PlannedBlock extends Omit<Block, 'reps' | 'assign'> {
+  reps: number
+  /** Reps worked out from a variable whose AMRAP is not recorded yet, so its target stood in. */
+  estimate?: true
   weight?: number
   /** Set on AMRAP blocks: where the user's recorded reps are looked up. */
   key?: string
@@ -31,7 +45,11 @@ export interface Lift {
   primary?: boolean
 }
 
-export type Choice = { option: string; custom?: undefined } | { custom: string; option?: undefined }
+/** What the user picked for a lift: one of its options, a name typed in, or none (leave the lift out). */
+export type Choice =
+  | { option: string; custom?: undefined; none?: undefined }
+  | { custom: string; option?: undefined; none?: undefined }
+  | { none: true; option?: undefined; custom?: undefined }
 
 export interface ProgramLine {
   label: string
@@ -47,6 +65,8 @@ export interface ProgramDay {
 }
 export interface Program {
   name?: string
+  /** Explanations of notes, by note text. */
+  hints?: Record<string, string>
   lifts: Lift[]
   days: ProgramDay[]
 }

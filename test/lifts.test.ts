@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { parse } from '../src/parse.ts'
 import {
   defaultChoice, resolveChoice, liftName, shownLifts, displayNames, maxLabels, liftRows, maxesByLabel,
+  canBeNone, noneLabels, withoutLifts,
 } from '../src/lifts.ts'
 
 const main = { label: 'Main Lift', options: ['Bench Press', 'OHP'], primary: true }
@@ -92,4 +93,26 @@ test('blank or invalid maxes are left out', () => {
   assert.deepEqual(maxesByLabel(withPercents, names, { 'Bench Press': '', Dips: 'abc', Undeclared: '0' }), {
     Undeclared: 0,
   })
+})
+
+test('none is a choice only for lifts without percentages', () => {
+  const p = parse(lines('Main Lift*: Bench', 'Accessory 1: Curl', '---', 'Day 1: Week 1', 'Main Lift: 5x5 75%', 'Accessory 1: 3x10'))
+  const [mainLift, accessory] = p.lifts
+  assert.equal(canBeNone(p, mainLift), false)
+  assert.equal(canBeNone(p, accessory), true)
+  assert.deepEqual(resolveChoice(accessory, { none: true }, true), { none: true })
+  assert.deepEqual(resolveChoice(accessory, { none: true }), { option: 'Curl' })
+  assert.deepEqual(noneLabels(p, { 'Accessory 1': { none: true }, 'Main Lift': { none: true } }), new Set(['Accessory 1']))
+})
+
+test('leaving lifts out drops their lines, and the days and weeks left empty', () => {
+  const line = (program: string, label: string) => ({ program, programDay: 1, label, blocks: [{ sets: 1, reps: 1 }] })
+  const plan = {
+    weeks: [
+      { week: 1, days: [{ day: 1, lines: [line('a', 'Main'), line('a', 'Curl')] }, { day: 2, lines: [line('a', 'Curl')] }] },
+      { week: 2, days: [{ day: 1, lines: [line('a', 'Curl')] }] },
+    ],
+  }
+  const result = withoutLifts(plan, new Set(['a:Curl']), (program, label) => `${program}:${label}`)
+  assert.deepEqual(result.weeks.map((w) => [w.week, w.days.map((d) => d.lines.map((l) => l.label))]), [[1, [['Main']]]])
 })

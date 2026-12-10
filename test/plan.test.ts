@@ -79,7 +79,7 @@ test('bench_3x_basic with a main lift max of 200', () => {
   assert.deepEqual(day1[1].blocks, [{ sets: 4, reps: 12 }])
 
   const day3Week4 = weeks[3].days[2].lines[0].blocks
-  assert.deepEqual(day3Week4, [{ sets: 1, reps: 5, percent: 85, weight: 170, amrap: true, onSuccess: 'increase-max', key: '4.3.Main Lift.0' }])
+  assert.deepEqual(day3Week4, [{ sets: 1, reps: 5, note: 'OR-MAX', percent: 85, weight: 170, amrap: true, onSuccess: 'increase-max', key: '4.3.Main Lift.0' }])
 })
 
 test('weights are rounded with the given strategy', () => {
@@ -195,8 +195,8 @@ test('maxes and results belong to a program\'s own lift', () => {
   assert.equal(liftKey('a', 'Lift'), 'a:Lift')
 })
 
-test('programs of different lengths cannot be combined', () => {
-  const short = parse(lines('Day 1: Week 1', 'Lift: 5'))
+test('programs of different lengths cannot be combined, unless one is 1 week', () => {
+  const short = parse(lines('Day 1: Week 1-2', 'Lift: 5'))
   assert.throws(() => plan([...both(), { id: 's', program: short, layout: { 1: 1 } }], {}), /length/)
 })
 
@@ -207,4 +207,63 @@ test('a layout that misses a day or leaves the week is refused', () => {
 
 test('nothing selected plans nothing', () => {
   assert.deepEqual(plan([], {}), { weeks: [] })
+})
+
+test('a 1-week program repeats every week beside a longer one', () => {
+  const long = parse(lines('Day 1: Week 1-3', 'Squat: 1x5 50%'))
+  const short = parse(lines('Day 1: Week 1', 'Curl: 3x10', 'Bench: 1x5+ 100% success:increase-max'))
+  const selected = [
+    { id: 'a', program: long, layout: { 1: 1 } },
+    { id: 'b', program: short, layout: { 1: 2 } },
+  ]
+  const { weeks } = plan(selected, { 'b:Bench': 100 }, undefined, { b: { '2.1.Bench.0': 5 } })
+  assert.deepEqual(weeks.map((w) => w.week), [1, 2, 3])
+  assert.deepEqual(weeks.map((w) => w.days.map((d) => d.day)), [[1, 2], [1, 2], [1, 2]])
+  assert.deepEqual(weeks.map((w) => w.days[1].lines[1].blocks[0].key), ['1.1.Bench.0', '2.1.Bench.0', '3.1.Bench.0'])
+  assert.deepEqual(weeks.map((w) => w.days[1].lines[1].blocks[0].weight), [100, 100, 102.5])
+  assert.deepEqual(weeks.map((w) => w.days[1].lines[0].blocks), Array(3).fill([{ sets: 3, reps: 10 }]))
+})
+
+test('only 1-week programs combine with any length', () => {
+  const at = (n: number) => ({ id: String(n), program: parse(lines(`Day 1: Week 1-${n}`, 'Lift: 1x1')), layout: { 1: 1 } })
+  assert.equal(plan([at(1), at(1)], {}).weeks.length, 1)
+  assert.equal(plan([at(1), at(4), at(4)], {}).weeks.length, 4)
+  assert.throws(() => plan([at(1), at(3), at(4)], {}), /different lengths/)
+})
+
+const squat = parse(lines('Week 1', 'Squat: 1x[11+=>r] 75% success:increase-max, 3x[r-2] 75%, 1x[r] 50%'))
+const squatKey = resultKey(1, 1, 'Squat', 0)
+const squatBlocks = (results?: Record<string, Record<string, number>>) =>
+  plan(solo(squat), { 'p:Squat': 200 }, undefined, results).weeks[0].days[0].lines[0].blocks
+
+test('a read block uses the AMRAP target, marked as an estimate, until the reps are recorded', () => {
+  const [, back, single] = squatBlocks()
+  assert.deepEqual(back, { sets: 3, reps: 9, percent: 75, weight: 150, estimate: true })
+  assert.deepEqual(single, { sets: 1, reps: 11, percent: 50, weight: 100, estimate: true })
+})
+
+test('a read block uses the recorded reps, and is no longer an estimate', () => {
+  const blocks = squatBlocks({ p: { [squatKey]: 13 } })
+  assert.deepEqual(blocks[0], { sets: 1, reps: 11, percent: 75, weight: 150, amrap: true, onSuccess: 'increase-max', key: squatKey })
+  // 13 reps raised the max by 2.5kg, so the blocks after it are heavier.
+  assert.deepEqual(blocks[1], { sets: 3, reps: 11, percent: 75, weight: 151.875 })
+  assert.deepEqual(blocks[2], { sets: 1, reps: 13, percent: 50, weight: 101.25 })
+})
+
+test('a recorded result below the target still sets the variable, never below 1 rep', () => {
+  assert.equal(squatBlocks({ p: { [squatKey]: 8 } })[1].reps, 6)
+  assert.equal(squatBlocks({ p: { [squatKey]: 2 } })[1].reps, 1)
+  assert.equal(squatBlocks({ p: { [squatKey]: 0 } })[1].estimate, undefined)
+})
+
+test('variables do not carry to other weeks or lines', () => {
+  const program = parse(lines('Day 1: Week 1/2', 'Squat: 1x[11+=>r] / 1x[11+=>r]', 'Day 1: Week 2', 'Bench: 1x[9+=>r], 2x[r-1]'))
+  const week2 = plan(solo(program), {}, undefined, { p: { [resultKey(1, 1, 'Squat', 0)]: 20 } }).weeks[1].days[0].lines
+  assert.deepEqual(week2[1].blocks.map((b) => [b.reps, b.estimate]), [[9, undefined], [8, true]])
+})
+
+test('smart rounding keeps the resolved reps on both parts', () => {
+  const blocks = plan(solo(squat), { 'p:Squat': 200 }, 'smart', { p: { [squatKey]: 13 } }).weeks[0].days[0].lines[0].blocks
+  assert.ok(blocks.filter((b) => b.sets && !b.amrap).every((b) => b.estimate === undefined))
+  assert.ok(blocks.some((b) => b.reps === 11))
 })

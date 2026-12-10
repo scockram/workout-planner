@@ -75,6 +75,7 @@ function cleanChoices(choices: unknown): Record<string, Record<string, Choice>> 
     for (const [label, choice] of Object.entries(labels)) {
       if (!isObject(choice)) continue
       if (typeof choice.custom === 'string') cleanLabels[label] = { custom: choice.custom }
+      else if (choice.none === true) cleanLabels[label] = { none: true }
       else if (typeof choice.option === 'string') cleanLabels[label] = { option: choice.option }
     }
   }

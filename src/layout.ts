@@ -9,6 +9,9 @@ export const REAL_DAYS = 7
 export const programLength = (program: Program): number =>
   Math.max(0, ...program.days.flatMap(({ weeks }) => weeks.map(({ week }) => week)))
 
+/** Whether programs of these lengths can be combined: all the same, except that 1-week programs go with any. */
+export const lengthsCombine = (lengths: number[]): boolean => new Set(lengths.filter((n) => n !== 1)).size <= 1
+
 /** The nth day of the program (by position, not number) on real day n. */
 export const compactLayout = (program: Program): Layout =>
   Object.fromEntries(program.days.map(({ day }, i) => [day, Math.min(i + 1, REAL_DAYS)]))

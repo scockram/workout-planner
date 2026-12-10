@@ -1,7 +1,7 @@
 import { actions } from './actions.ts'
-import { fits, programLength } from './layout.ts'
+import { fits, lengthsCombine, programLength } from './layout.ts'
 import { roundBlock } from './rounding.ts'
-import type { Block, Plan, PlannedBlock, PlannedLine, PlannedWeek, ProgramLine, Results, SelectedProgram, Strategy } from './types.ts'
+import type { Plan, PlannedBlock, PlannedLine, PlannedWeek, ProgramLine, Results, SelectedProgram, Strategy } from './types.ts'
 
 // Selected programs -> Plan: lays each program's days on real days, transposes day -> week into
 // week -> real day, and adds weights. See "Combining programs" and "Plan model" in specs/PROGRAM.md.
@@ -22,8 +22,9 @@ export function plan(
   rounding?: Strategy,
   results: Record<string, Results> = {},
 ): Plan {
-  const lengths = new Set(selected.map(({ program }) => programLength(program)))
-  if (lengths.size > 1) throw new Error(`programs of different lengths cannot be combined (${[...lengths].join(', ')} weeks)`)
+  const lengths = selected.map(({ program }) => programLength(program))
+  if (!lengthsCombine(lengths)) throw new Error(`programs of different lengths cannot be combined (${[...new Set(lengths)].join(', ')} weeks)`)
+  const total = Math.max(0, ...lengths)
   for (const { id, program, layout } of selected) {
     if (!fits(program, layout)) throw new Error(`the layout for ${id} must put every day on a real day from 1 to 7`)
   }
@@ -31,7 +32,12 @@ export function plan(
   // Lines are planned in training order, so an action only affects what comes after it.
   const entries = selected.flatMap(({ id, program, layout }, order) =>
     program.days.flatMap(({ day, weeks }) =>
-      weeks.map(({ week, lines }) => ({ id, order, programDay: day, realDay: layout[day], week, lines })),
+      // A 1-week program is the same every week of the plan.
+      weeks.flatMap(({ week, lines }) =>
+        (programLength(program) === 1 ? Array.from({ length: total }, (_, i) => i + 1) : [week]).map((week) => ({
+          id, order, programDay: day, realDay: layout[day], week, lines,
+        })),
+      ),
     ),
   )
   entries.sort((a, b) => a.week - b.week || a.realDay - b.realDay || a.order - b.order || a.programDay - b.programDay)
@@ -46,6 +52,8 @@ export function plan(
 
     const planLine = ({ label, blocks }: ProgramLine): PlannedLine => {
       const lift = liftKey(id, label)
+      // Variables live for this line only: the reps recorded for an AMRAP, and its target as the stand-in until then.
+      const variables = new Map<string, { value: number; recorded: boolean }>()
       return {
         program: id,
         programDay,
@@ -53,12 +61,23 @@ export function plan(
         blocks: blocks.flatMap((block, index) => {
           const max = maxes[lift]
           const adjusted = typeof max === 'number' ? max + (maxBonus[lift] ?? 0) : max
-          const planned = withWeight(block, adjusted, rounding)
+          const { assign, reps: scheme, ...rest } = block
+          let reps: number
+          let estimate = false
+          if (typeof scheme === 'number') reps = scheme
+          else {
+            // The parser guarantees the variable was assigned earlier in this line.
+            const from = variables.get(scheme.variable)!
+            reps = Math.max(1, from.value + scheme.offset)
+            estimate = !from.recorded
+          }
+          const planned = withWeight({ ...rest, reps, ...(estimate && { estimate: true as const }) }, adjusted, rounding)
           if (!block.amrap) return planned
 
           const key = resultKey(week, programDay, label, index)
-          const reps = results[id]?.[key]
-          if (block.onSuccess && reps !== undefined && reps >= block.reps) {
+          const done = results[id]?.[key]
+          if (assign !== undefined) variables.set(assign, { value: done ?? reps, recorded: done !== undefined })
+          if (block.onSuccess && done !== undefined && done >= reps) {
             actions[block.onSuccess]({ raiseMax: (kg) => (maxBonus[lift] = (maxBonus[lift] ?? 0) + kg) })
           }
           return planned.map((part) => ({ ...part, key }))
@@ -71,7 +90,7 @@ export function plan(
 }
 
 // A block becomes one block, or two when "smart" rounding splits its sets between two weights.
-function withWeight(block: Block, max: number | undefined, rounding?: Strategy): PlannedBlock[] {
+function withWeight(block: Omit<PlannedBlock, 'weight' | 'key'>, max: number | undefined, rounding?: Strategy): PlannedBlock[] {
   if (block.percent === undefined || typeof max !== 'number') return [{ ...block }]
   const weight = (max * block.percent) / 100
   const parts = rounding ? roundBlock(weight, block.sets, rounding) : [{ sets: block.sets, weight }]

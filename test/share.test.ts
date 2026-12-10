@@ -12,7 +12,7 @@ const lines = (...l: string[]) => l.join('\n')
 const programs = {
   '001': file('001_bench_3x_basic'),
   '003': file('003_deadlift_1x_basic'),
-  '004': file('004_stupid'),
+  '004': file('004_squat_basic'),
 }
 
 const example: Setup = {
@@ -78,7 +78,6 @@ test('links that cannot be opened', () => {
     '', 'x=1', 's=', 's=1x.001-123', 's=1.001', 's=1.01-123', 's=1.001-12', 's=1.001-1234', 's=1.001-128',
     's=1.009-123', // no such program
     's=1.001-123.001-123', // twice
-    's=1.001-123.004-1', // different lengths
     's=1.001-123-_', // a custom name missing
     's=1.001-123-1!',
   ]) {
@@ -92,4 +91,32 @@ test('lifts with more than ten options use letters', () => {
   const setup: Setup = { programs: ['005'], layouts: { '005': { 1: 2 } }, choices: { '005': { Lift: { option: 'L11' } } }, rounding: 'closest' }
   assert.equal(toLink(setup, many), 's=1.005-2-b')
   assert.deepEqual(fromLink('s=1.005-2-b', many), setup)
+})
+
+test('1-week programs combine with any length, other lengths do not', () => {
+  const three = parse(lines('Day 1: Week 1-3', 'Lift: 5'))
+  const mixed = { ...programs, '005': three }
+  assert.deepEqual(fromLink('s=1.001-123.004-1', mixed), {
+    programs: ['001', '004'],
+    layouts: { '001': { 1: 1, 2: 2, 3: 3 }, '004': { 1: 1 } },
+    choices: {
+      '001': { 'Main Lift': { option: 'Bench Press' }, 'Accessory 1': { option: 'Barbell Curl' } },
+      '004': {},
+    },
+    rounding: 'closest',
+  })
+  assert.deepEqual(fromLink('s=1.001-123.005-1', mixed), { error: 'unreadable' })
+})
+
+test('none is written as * and read back, only where a lift can be none', () => {
+  const setup: Setup = { ...example, choices: { '001': { 'Accessory 1': { none: true } }, '003': {} } }
+  const link = toLink(setup, programs)
+  assert.equal(link, 's=1f.001-135-0*.003-6')
+  const back = fromLink(link, programs)
+  assert.ok(!('error' in back))
+  assert.deepEqual(back.choices['001']['Accessory 1'], { none: true })
+  // The main lift has percentages, so it cannot be none.
+  const refused = fromLink('s=1.001-123-*', programs)
+  assert.ok(!('error' in refused))
+  assert.deepEqual(refused.choices['001']['Main Lift'], { option: 'Bench Press' })
 })

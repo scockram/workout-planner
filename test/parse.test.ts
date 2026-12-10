@@ -52,7 +52,7 @@ test('bench_3x_basic.program', async (t) => {
       { sets: 1, reps: 9, percent: 80, amrap: true, onSuccess: 'increase-max' },
     ])
     assert.deepEqual(mainLift(program, 3, 4), [
-      { sets: 1, reps: 5, percent: 85, amrap: true, onSuccess: 'increase-max' },
+      { sets: 1, reps: 5, note: 'OR-MAX', percent: 85, amrap: true, onSuccess: 'increase-max' },
     ])
   })
 
@@ -73,6 +73,15 @@ test('block shorthand', () => {
   assert.deepEqual(mainLift(p, 1, 2), [{ sets: 1, reps: 5, percent: 50, amrap: true }])
   assert.deepEqual(mainLift(p, 1, 3), [{ sets: 1, reps: 12 }])
   assert.deepEqual(mainLift(p, 1, 4), [{ sets: 3, reps: 5, percent: 77.5 }])
+})
+
+test('rep ranges', () => {
+  const p = parse(lines('Day 1: Week 1', 'Main Lift: 4x10-12, 8-10(slow), 15'))
+  assert.deepEqual(mainLift(p, 1, 1), [
+    { sets: 4, reps: 10, maxReps: 12 },
+    { sets: 1, reps: 8, maxReps: 10, note: 'slow' },
+    { sets: 1, reps: 15 },
+  ])
 })
 
 test('headers are case-insensitive', () => {
@@ -140,7 +149,10 @@ test('errors name the line and the rule', () => {
     ['action without AMRAP', lines('Day 1: Week 1', 'Lift: 1x5 80% success:increase-max'), /line 2: .*needs an AMRAP/],
     ['unknown action', lines('Day 1: Week 1', 'Lift: 1x5+ success:explode'), /line 2: .*unknown action "explode".*increase-max/],
     ['unknown trigger', lines('Day 1: Week 1', 'Lift: 1x5+ failure:increase-max'), /line 2: .*unknown trigger "failure".*success/],
-    ['rep range', lines('Day 1: Week 1', 'Lift: 4x10-12'), /line 2: .*range/i],
+    ['range with percent', lines('Day 1: Week 1', 'Lift: 4x10-12 70%'), /line 2: .*range.*percent/i],
+    ['range with AMRAP', lines('Day 1: Week 1', 'Lift: 1x10-12+'), /line 2: .*AMRAP.*range/i],
+    ['range going down', lines('Day 1: Week 1', 'Lift: 4x12-10'), /line 2: .*range must go up/i],
+    ['empty range', lines('Day 1: Week 1', 'Lift: 4x10-10'), /line 2: .*range must go up/i],
     ['wrong entry count', lines('Day 1: Week 1-4', 'Lift: 1x1 / 2x2 / 3x3'), /line 2: .*3 entries.*expected 1 or 4/],
     ['duplicate label', lines('Day 3: Week 1-3', 'Lift: 1x1', 'Day 3: Week 3', 'Lift: 2x2'), /line 4: .*already defined at line 2/],
     ['non-numeric day', lines('Day Heavy: Week 1', 'Lift: 1x1'), /line 1: .*Day/],
@@ -291,6 +303,11 @@ test('a note in brackets follows the reps and is kept', () => {
     { sets: 1, reps: 1, note: 'MAX', amrap: true, onSuccess: 'increase-max' },
     { sets: 1, reps: 5 },
   ])
+  assert.deepEqual(parse(lines('Day 1: Week 1', 'Lift: 1x5+(OR-MAX) 85%, 1x5(A-B)+')).days[0].weeks[0].lines[0].blocks, [
+    { sets: 1, reps: 5, note: 'OR-MAX', percent: 85, amrap: true },
+    { sets: 1, reps: 5, note: 'A-B', amrap: true },
+  ])
+  assert.throws(() => parse(lines('Day 1: Week 1', 'Lift: 1x5(a)+(b)')), /line 2: .*one note/)
   assert.throws(() => parse(lines('Day 1: Week 1', 'Lift: 5()')), /line 2: .*empty/)
   assert.throws(() => parse(lines('Day 1: Week 1', 'Lift: 5(a, b)')), /line 2: /)
 })
@@ -317,4 +334,64 @@ test('a program has at most 7 days, and an eighth is an error on its first heade
   assert.throws(() => parse(days([1, 2, 3, 4, 5, 6, 7, 8])), /line 15: .*7 days/)
   // The eighth day by number, wherever its header is in the file.
   assert.throws(() => parse(days([9, 1, 2, 3, 4, 5, 6, 7])), /line 1: .*Day 9/)
+})
+
+test('hints explain notes, in the front matter', () => {
+  const p = parse(lines('(EMOM): Every minute, on the minute.', '---', 'Day 1: Week 1', 'Lift: 6x3(EMOM) 60%'))
+  assert.deepEqual(p.hints, { EMOM: 'Every minute, on the minute.' })
+  assert.deepEqual(p.lifts, [])
+  assert.equal(parse(lines('Day 1: Week 1', 'Lift: 6x3(EMOM) 60%')).hints, undefined)
+})
+
+test('hint errors name the line and the rule', () => {
+  const body = ['---', 'Day 1: Week 1', 'Lift: 6x3(EMOM) 60%']
+  assert.throws(() => parse(lines('(EMOM):  ', ...body)), /line 1: .*empty/)
+  assert.throws(() => parse(lines('(): text', ...body)), /line 1: .*empty/)
+  assert.throws(() => parse(lines('(EMOM): a', '(EMOM): b', ...body)), /line 2: .*already defined at line 1/)
+  assert.throws(() => parse(lines('(EROM): a', ...body)), /line 1: .*"\(EROM\)".*no note/)
+})
+
+test('an AMRAP bracket assigns a variable, and a later block reads it', () => {
+  const program = parse(lines('Week 1', 'Squat: 1x[11+=>r](OR-MAX) 75% success:increase-max, 3x[r-2] 75%, 2x[r] 60%, 1x[r+1]'))
+  assert.deepEqual(program.days[0].weeks[0].lines[0].blocks, [
+    { sets: 1, reps: 11, note: 'OR-MAX', percent: 75, amrap: true, assign: 'r', onSuccess: 'increase-max' },
+    { sets: 3, reps: { variable: 'r', offset: -2 }, percent: 75 },
+    { sets: 2, reps: { variable: 'r', offset: 0 }, percent: 60 },
+    { sets: 1, reps: { variable: 'r', offset: 1 } },
+  ])
+})
+
+test('variable names are lowercase snake_case', () => {
+  const ok = parse(lines('Week 1', 'Squat: 1x[11+=>top_set], 3x[top_set-2]'))
+  assert.equal(ok.days[0].weeks[0].lines[0].blocks[0].assign, 'top_set')
+  for (const bad of ['R', 'r2', '_r', 'r_', 'two__words']) {
+    assert.throws(() => parse(lines('Week 1', `Squat: 1x[11+=>${bad}], 3x[${bad}]`)), /line 2/, bad)
+  }
+})
+
+test('brackets are only for variables', () => {
+  const bad = (block: string) => parse(lines('Week 1', `Squat: ${block}`))
+  assert.throws(() => bad('1x[11+]'), /only for variables/)
+  assert.throws(() => bad('1x[5]'), /only for variables/)
+  assert.throws(() => bad('1x[11-2]'), /brackets hold/)
+  assert.throws(() => bad('1x[11+1+=>r]'), /left of "=>"/)
+  assert.throws(() => bad('1x[11+=>r], 3x[r-2-1]'), /brackets hold/)
+  assert.throws(() => bad('1x[11+=>r], 3x[r-s]'), /brackets hold/)
+  assert.throws(() => bad('1x[11+=>r], 3x[r]-5'), /cannot read/)
+  assert.throws(() => bad('1x[11+=>r], 3x[r+]'), /brackets hold/)
+})
+
+test('an AMRAP bracket is one set and the action needs an AMRAP', () => {
+  const bad = (block: string) => parse(lines('Week 1', `Squat: ${block}`))
+  assert.throws(() => bad('3x[11+=>r]'), /ambiguous, use "2x11, 1x\[11\+=>r\]"/)
+  assert.throws(() => bad('1x[11+=>r], 3x[r-2] success:increase-max'), /needs an AMRAP/)
+})
+
+test('a variable is assigned once, before it is read, and only in its own line', () => {
+  const bad = (...block: string[]) => parse(lines('Week 1', ...block))
+  assert.throws(() => bad('Squat: 3x[r-2], 1x[11+=>r]'), /"r" is read before it is assigned/)
+  assert.throws(() => bad('Squat: 1x[11+=>r], 1x[11+=>r]'), /"r" is assigned twice/)
+  assert.throws(() => bad('Squat: 1x[11+=>r]', 'Bench: 3x[r-2]'), /line 3: "r" is read before/)
+  // Another week's entry does not see it either.
+  assert.throws(() => parse(lines('Day 1: Week 1/2', 'Squat: 1x[11+=>r] / 3x[r-2]')), /"r" is read before/)
 })

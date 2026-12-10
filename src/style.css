@@ -10,6 +10,7 @@
   --rule: light-dark(#d8dbe0, #2e3238);
   --rule-strong: light-dark(#a9aeb6, #4a5059);
   --accent: light-dark(#0b5fcc, #6ea8ff);
+  --danger: light-dark(#c62828, #d9443c); /* a button that replaces what the user has */
   --success: light-dark(#1b7a3a, #5fd08a);
   --error: light-dark(#b3261e, #ff8f87);
   --drop: light-dark(#e7effa, #1a2636); /* a real day a chip is being dragged over */
@@ -52,11 +53,26 @@ body {
 
 /* Configuration: a switch below the plan that opens a box of options. Label text sits above its field. */
 
-#settings {
+/* The Dark mode switch sits on the same row as the configuration switch. It is not inside the disclosure,
+   which hides its body when closed, so both share one grid cell and the label is pushed to the right. */
+#settings-bar {
+  display: grid;
   margin-top: 1.5rem;
 }
 
+#settings,
+#dark-label {
+  grid-area: 1 / 1;
+}
+
+#dark-label {
+  justify-self: end;
+  align-self: start;
+  min-height: 2.25rem;
+}
+
 #settings > summary {
+  min-height: 2.25rem;
   display: flex;
   align-items: center;
   gap: 0.6rem;
@@ -133,22 +149,50 @@ input:focus-visible + .switch {
   outline-offset: 2px;
 }
 
-/* Open and close by sliding the box's height, where the browser supports it. */
-#settings::details-content {
-  block-size: 0;
-  overflow: hidden;
-  transition: block-size 0.2s, content-visibility 0.2s allow-discrete;
+/* The theme switch has no text. Its thumb carries a sun, or a moon when dark mode is on, and slides with it.
+   The track stays neutral since neither side is the "on" state worth highlighting. */
+#dark-label .switch {
+  width: 2.75rem;
+  height: 1.5rem;
+  background: var(--rule-strong);
 }
 
-#settings[open]::details-content {
-  block-size: auto;
-  block-size: calc-size(auto, size);
+#dark-label .switch::after {
+  width: 1.25rem;
+  height: 1.25rem;
+}
+
+#dark-label .switch::before {
+  content: '';
+  position: absolute;
+  z-index: 1;
+  top: 0.125rem;
+  left: 0.125rem;
+  width: 1.25rem;
+  height: 1.25rem;
+  background: var(--text);
+  mask: var(--icon) center / 0.8rem no-repeat;
+  transition: translate 0.15s;
+  --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.5' stroke-linecap='round'%3E%3Ccircle cx='12' cy='12' r='4'/%3E%3Cpath d='M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4'/%3E%3C/svg%3E");
+}
+
+#dark-label input:checked + .switch {
+  background: var(--rule-strong);
+}
+
+#dark-label input:checked + .switch::after,
+#dark-label input:checked + .switch::before {
+  translate: 1.25rem 0;
+}
+
+#dark-label input:checked + .switch::before {
+  --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.5' stroke-linejoin='round'%3E%3Cpath d='M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z'/%3E%3C/svg%3E");
 }
 
 @media (prefers-reduced-motion: reduce) {
   .switch,
+  .switch::before,
   .switch::after,
-  #settings::details-content,
   .step::details-content {
     transition: none;
   }
@@ -248,13 +292,15 @@ input:focus-visible + .switch {
 
 .step::details-content {
   block-size: 0;
+  opacity: 0;
   overflow: hidden;
-  transition: block-size 0.2s, content-visibility 0.2s allow-discrete;
+  transition: block-size 0.2s, opacity 0.2s, content-visibility 0.2s allow-discrete;
 }
 
 .step[open]::details-content {
   block-size: auto;
   block-size: calc-size(auto, size);
+  opacity: 1;
 }
 
 /* On a phone the steps page instead (see the pager): only the shown step's body, no headers or rules. */
@@ -325,6 +371,12 @@ label.max {
   background: var(--rule);
 }
 
+/* Export is the one action in the options, so it takes the accent in its text and border. */
+#export {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
 /* The button, beside it what happened when it was used, and below it the link when it could not be copied. */
 .export {
   display: grid;
@@ -355,13 +407,24 @@ input.export-link {
   gap: 0.75rem;
   margin-bottom: 1.25rem;
   padding: 0.75rem 1rem;
-  background: var(--surface);
-  border: 1px solid var(--rule-strong);
+  background: var(--drop);
+  border: 2px solid var(--accent);
   border-radius: var(--radius);
 }
 
 .notice p {
   margin: 0;
+  font-weight: 600;
+}
+
+.notice .accept {
+  color: #fff;
+  background: var(--danger);
+  border-color: var(--danger);
+}
+
+.notice .accept:hover {
+  filter: brightness(1.1);
 }
 
 .notice-buttons {
@@ -535,7 +598,6 @@ input[type='text'] {
 }
 
 /* The open list may reach past the bottom of the configuration box. */
-#settings.picker-open::details-content,
 #settings.picker-open .step::details-content {
   overflow: visible;
 }
@@ -849,6 +911,56 @@ td div + div {
   width: 3.5rem;
   height: 1.6rem;
   padding: 0 0.3rem;
+}
+
+/* A note with a hint: a button that reads like the text, with a dashed underline, opening a box with the hint. */
+.plan button.note {
+  padding: 0;
+  font: inherit;
+  color: var(--muted);
+  background: none;
+  border: none;
+  border-bottom: 1px dashed var(--rule-strong);
+  cursor: pointer;
+}
+
+.hint {
+  position: fixed;
+  inset: auto;
+  overflow: visible; /* a popover scrolls by default; a hint must never */
+  width: max-content;
+  max-width: min(18rem, calc(100vw - 1rem));
+  white-space: normal; /* table cells are nowrap, and a hint inherits that from where it sits */
+  overflow-wrap: break-word;
+  height: auto;
+  max-height: none;
+  margin: 0;
+  padding: 0.35rem 0.6rem;
+  font-size: 0.8125rem;
+  line-height: 1.35;
+  text-align: left;
+  color: var(--bg);
+  background: var(--text);
+  border: none;
+  border-radius: var(--radius);
+}
+
+/* The arrow points at the note: up from a box below it, down from a box above it. */
+.hint::after {
+  content: '';
+  position: absolute;
+  left: var(--arrow-x, 50%);
+  bottom: 100%;
+  margin-left: -5px;
+  border: 5px solid transparent;
+  border-bottom-color: var(--text);
+}
+
+.hint.above::after {
+  top: 100%;
+  bottom: auto;
+  border-bottom-color: transparent;
+  border-top-color: var(--text);
 }
 
 /* Phones show one week, or one setup step, at a time, with buttons to move between them. */

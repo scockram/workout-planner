@@ -2,8 +2,8 @@
 // A setup is the selected programs, their layouts and lift choices, and the rounding. Maxes and results stay
 // with whoever opens the link.
 
-import { fits, programLength } from './layout.ts'
-import { resolveChoice } from './lifts.ts'
+import { fits, lengthsCombine, programLength } from './layout.ts'
+import { canBeNone, resolveChoice } from './lifts.ts'
 import { DEFAULT_STRATEGY } from './rounding.ts'
 import type { Choice, Layout, Program, Strategy } from './types.ts'
 
@@ -20,9 +20,10 @@ export type LinkError = { error: 'version' | 'unreadable' }
 const VERSION = '1'
 const ROUNDING: Record<Strategy, string> = { smart: 's', closest: 'c', floor: 'f', ceiling: 'u' }
 const CUSTOM = '_'
+const NONE = '*'
 const MAX_OPTIONS = 36 // an option index is one base 36 digit
 
-const LINK = new RegExp(`^(\\d)([${Object.values(ROUNDING).join('')}])?((?:\\.\\d{3}-[1-7]+(?:-[0-9a-z_]+)?)*)$`)
+const LINK = new RegExp(`^(\\d)([${Object.values(ROUNDING).join('')}])?((?:\\.\\d{3}-[1-7]+(?:-[0-9a-z_*]+)?)*)$`)
 
 /** The query string for a setup, without the `?`. Every selected program must be in `programs`. */
 export function toLink(setup: Setup, programs: Record<string, Program>): string {
@@ -33,7 +34,8 @@ export function toLink(setup: Setup, programs: Record<string, Program>): string 
     const layout = setup.layouts[id]
     s += `.${id}-${program.days.map(({ day }) => layout[day]).join('')}`
     const choices = program.lifts.map((lift) => {
-      const choice = resolveChoice(lift, setup.choices[id]?.[lift.label])
+      const choice = resolveChoice(lift, setup.choices[id]?.[lift.label], canBeNone(program, lift))
+      if (choice.none) return NONE
       if (choice.custom !== undefined) {
         custom.push(choice.custom)
         return CUSTOM
@@ -60,7 +62,7 @@ export function fromLink(search: string, programs: Record<string, Program>): Set
   const rounding = (Object.keys(ROUNDING) as Strategy[]).find((k) => ROUNDING[k] === match[2]) ?? DEFAULT_STRATEGY
   const setup: Setup = { programs: [], layouts: {}, choices: {}, rounding }
   const custom = params.getAll('c')
-  const lengths = new Set<number>()
+  const lengths: number[] = []
 
   for (const part of match[3].split('.').slice(1)) {
     const [id, days, choices = ''] = part.split('-')
@@ -77,14 +79,16 @@ export function fromLink(search: string, programs: Record<string, Program>): Set
         if (name === undefined) return { error: 'unreadable' }
         chosen[lift.label] = { custom: name }
       } else {
-        chosen[lift.label] = resolveChoice(lift, { option: lift.options[parseInt(c, 36)] })
+        chosen[lift.label] = c === NONE && canBeNone(program, lift)
+          ? { none: true }
+          : resolveChoice(lift, { option: lift.options[parseInt(c, 36)] })
       }
     }
     setup.programs.push(id)
     setup.layouts[id] = layout
     setup.choices[id] = chosen
-    lengths.add(programLength(program))
+    lengths.push(programLength(program))
   }
-  if (lengths.size > 1) return { error: 'unreadable' }
+  if (!lengthsCombine(lengths)) return { error: 'unreadable' }
   return setup
 }

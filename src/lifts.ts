@@ -1,12 +1,14 @@
 // A program's front matter lifts: which are shown, and what the user chose for each.
-// A choice is { option } (one of the lift's options) or { custom } (typed text).
+// A choice is { option } (one of the lift's options), { custom } (typed text), or { none } (leave the lift
+// out of the plan, only for lifts with no percentages).
 
-import type { Choice, Lift, Program } from './types.ts'
+import type { Choice, Lift, Plan, Program } from './types.ts'
 
 export const defaultChoice = (lift: Lift): Choice => ({ option: lift.options[0] })
 
 // Keeps a valid saved choice, otherwise falls back to the default.
-export function resolveChoice(lift: Lift, choice?: Choice): Choice {
+export function resolveChoice(lift: Lift, choice?: Choice, canBeNone = false): Choice {
+  if (canBeNone && choice?.none === true) return { none: true }
   if (typeof choice?.custom === 'string') return { custom: choice.custom }
   if (choice?.option !== undefined && lift.options.includes(choice.option)) return { option: choice.option }
   return defaultChoice(lift)
@@ -15,7 +17,32 @@ export function resolveChoice(lift: Lift, choice?: Choice): Choice {
 // A blank custom entry falls back to the placeholder label.
 export function liftName(lift: Lift, choice?: Choice): string {
   const resolved = resolveChoice(lift, choice)
-  return resolved.custom === undefined ? resolved.option : resolved.custom.trim() || lift.label
+  return resolved.custom === undefined ? resolved.option ?? lift.label : resolved.custom.trim() || lift.label
+}
+
+/** A lift can be left out only if none of its lines has a percentage, since those need its max. */
+export const canBeNone = (program: Program, lift: Lift): boolean => !maxLabels(program).has(lift.label)
+
+/** The labels the user chose none for. */
+export function noneLabels(program: Program, choices: Record<string, Choice>): Set<string> {
+  return new Set(
+    program.lifts
+      .filter((lift) => resolveChoice(lift, choices[lift.label], canBeNone(program, lift)).none)
+      .map((lift) => lift.label),
+  )
+}
+
+/** The plan without the lines of the given lifts (`id:label`), and without days and weeks that leave empty. */
+export function withoutLifts(plan: Plan, hidden: Set<string>, keyOf: (program: string, label: string) => string): Plan {
+  const weeks = plan.weeks
+    .map((week) => ({
+      ...week,
+      days: week.days
+        .map((day) => ({ ...day, lines: day.lines.filter((line) => !hidden.has(keyOf(line.program, line.label))) }))
+        .filter((day) => day.lines.length > 0),
+    }))
+    .filter((week) => week.days.length > 0)
+  return { weeks }
 }
 
 export const shownLifts = (program: Program, fullControl: boolean): Lift[] =>

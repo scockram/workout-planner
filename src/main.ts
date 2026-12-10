@@ -1,14 +1,14 @@
 import { programs } from './programs/index.ts'
 import { parse } from './parse.ts'
 import { liftKey, plan } from './plan.ts'
-import { compactLayout, programLength, resolveLayout } from './layout.ts'
+import { compactLayout, lengthsCombine, programLength, resolveLayout } from './layout.ts'
 import { board, cancelDragging, chipId } from './board.ts'
 import type { Chip } from './board.ts'
 import { DEFAULT_STRATEGY, STEP, strategies } from './rounding.ts'
 import { loadSettings, saveSettings } from './settings.ts'
 import { fromLink, toLink } from './share.ts'
 import type { Setup } from './share.ts'
-import { displayNames, liftName, liftRows, maxLabels, maxesByLabel, resolveChoice } from './lifts.ts'
+import { canBeNone, displayNames, liftName, liftRows, maxLabels, maxesByLabel, noneLabels, resolveChoice, withoutLifts } from './lifts.ts'
 import type { Choice, Layout, PlannedBlock, PlannedWeek, Program, Results, SelectedProgram, Strategy, Theme } from './types.ts'
 
 // querySelector that throws instead of returning null: the markup is ours, so a miss is a bug.
@@ -39,14 +39,16 @@ const rank = (e: Entry) => e.length ?? Number.MAX_SAFE_INTEGER
 catalog.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name))
 const byId = new Map(catalog.map((e) => [e.id, e]))
 
-// Programs can be combined only if they share a length. A broken program goes alone.
-const combinable = (a: Entry, b: Entry) => a === b || (!a.error && !b.error && a.length === b.length)
+// Programs can be combined if they share a length, and 1-week programs go with any. A broken program goes alone.
+const combinable = (a: Entry, b: Entry) => a === b || (!a.error && !b.error && lengthsCombine([a.length!, b.length!]))
 
-// Known ids only, all combinable with the first, in list order.
+// Known ids only, each combinable with the ones kept before it (in the order given), in list order.
 function cleanSelection(ids: string[]): string[] {
-  const entries = ids.flatMap((id) => byId.get(id) ?? [])
-  if (entries.length === 0) return []
-  return catalog.filter((e) => entries.includes(e) && combinable(e, entries[0])).map((e) => e.id)
+  const kept: Entry[] = []
+  for (const e of ids.flatMap((id) => byId.get(id) ?? [])) {
+    if (!kept.includes(e) && kept.every((k) => combinable(k, e))) kept.push(e)
+  }
+  return catalog.filter((e) => kept.includes(e)).map((e) => e.id)
 }
 
 // A first visit starts with the first program of this length, or the first program if there is none. For now.
@@ -95,8 +97,10 @@ const step = (id: string, title: string, body: string) => `
 app.innerHTML = `
   <div class="notice" id="notice" role="status" hidden></div>
   <div id="plan"></div>
+  <div id="settings-bar">
   <details id="settings">
-    <summary><span class="switch"></span>Show configuration</summary>
+    <summary><span class="switch"></span>Plan</summary>
+    <div id="settings-body">
     <div class="panel steps-panel">
       <div class="steps" id="steps">
         <div id="step-nav"></div>${step('programs', 'Program Shape', `
@@ -120,14 +124,16 @@ app.innerHTML = `
       <label>Rounding (${STEP}kg) <select id="rounding"></select></label>
       <div class="export">
         <div class="export-row">
-          <button type="button" class="button" id="export">Export</button>
+          <button type="button" class="button" id="export">Share program with link</button>
           <span class="export-status" id="export-status" role="status"></span>
         </div>
         <input type="text" class="export-link" id="export-link" readonly aria-label="Link to this setup" hidden />
       </div>
-      <label class="toggle"><input id="dark" type="checkbox" role="switch" /><span class="switch"></span>Dark mode</label>
+    </div>
     </div>
   </details>
+  <label class="toggle" id="dark-label" title="Dark mode"><input id="dark" type="checkbox" role="switch" aria-label="Dark mode" /><span class="switch"></span></label>
+  </div>
 `
 
 const picker = query<HTMLElement>(app, '#picker')
@@ -210,7 +216,7 @@ function renderPicker() {
   for (const [id, box] of boxes) {
     const e = byId.get(id)!
     box.checked = state.programs.includes(id)
-    box.disabled = chosen.length > 0 && !chosen.some((c) => combinable(c, e))
+    box.disabled = !chosen.every((c) => combinable(c, e))
   }
 }
 
@@ -271,7 +277,46 @@ resetButton.addEventListener('click', () => {
 
 const noteText = ({ note }: PlannedBlock) => (note === undefined ? '' : ` (${note})`)
 const weightText = ({ weight }: PlannedBlock) => (weight === undefined ? '' : ` ${weight}kg`)
-const scheme = ({ sets, reps, amrap }: PlannedBlock) => `${sets}x${reps}${amrap ? '+' : ''}`
+const scheme = ({ sets, reps, maxReps, amrap, estimate }: PlannedBlock) =>
+  `${sets}x${reps}${estimate ? '?' : ''}${maxReps === undefined ? '' : `-${maxReps}`}${amrap ? '+' : ''}`
+
+let hintCount = 0
+
+// A note in brackets. With a hint it is a button that opens a small box with the explanation: a click or a tap
+// works the same, which hover would not on a touch screen. The box is a popover, so Escape and a click
+// elsewhere close it. It is placed by hand under the note, and closes on scroll since it would not follow.
+function noteElement(note: string, hint: string | undefined): Node {
+  const text = ` (${note})`
+  if (hint === undefined) return document.createTextNode(text)
+  const id = `hint-${++hintCount}`
+  const button = el('button', `(${note})`, { type: 'button', className: 'note' })
+  button.setAttribute('popovertarget', id)
+  const box = el('div', hint, { id, className: 'hint' })
+  box.popover = 'auto'
+  // Hidden until it is open and measured, so it never shows in the wrong place.
+  box.addEventListener('beforetoggle', (event) => {
+    if ((event as ToggleEvent).newState === 'open') box.style.visibility = 'hidden'
+  })
+  box.addEventListener('toggle', (event) => {
+    if ((event as ToggleEvent).newState !== 'open') return
+    const margin = 8
+    const rect = button.getBoundingClientRect()
+    const { width, height } = box.getBoundingClientRect()
+    const above = rect.bottom + 8 + height > innerHeight - margin && rect.top - 8 - height >= margin
+    const left = Math.max(margin, Math.min(rect.left + rect.width / 2 - width / 2, innerWidth - width - margin))
+    box.classList.toggle('above', above)
+    box.style.left = `${left}px`
+    box.style.top = `${above ? rect.top - 8 - height : rect.bottom + 8}px`
+    box.style.setProperty('--arrow-x', `${rect.left + rect.width / 2 - left}px`)
+    box.style.visibility = ''
+    addEventListener('scroll', () => box.matches(':popover-open') && box.hidePopover(), { once: true, passive: true })
+  })
+  const wrap = el('span')
+  wrap.append(' ', button, box)
+  return wrap
+}
+
+const hintOf = (program: string, note: string) => byId.get(program)?.program?.hints?.[note]
 
 let editing: string | null = null // the program and key of the AMRAP whose reps are being typed, if any
 
@@ -280,7 +325,8 @@ let editing: string | null = null // the program and key of the AMRAP whose reps
 // green when it reached the target.
 function amrapBlock(block: PlannedBlock, program: string, key: string, description: string): HTMLElement {
   const done = state.results[program]?.[key]
-  const rest = `${block.amrap ? '+' : ''}${noteText(block)}${weightText(block)}`
+  const rest = `${block.amrap ? '+' : ''}${weightText(block)}`
+  const note = () => (block.note === undefined ? [] : [noteElement(block.note, hintOf(program, block.note))])
   const editKey = `${program}\n${key}`
 
   if (editing === editKey) {
@@ -308,7 +354,7 @@ function amrapBlock(block: PlannedBlock, program: string, key: string, descripti
     })
     input.addEventListener('blur', () => finish(true))
     const line = el('div')
-    line.append(`${block.sets}x`, input, rest)
+    line.append(`${block.sets}x`, input, rest, ...note())
     queueMicrotask(() => {
       input.focus()
       input.select()
@@ -319,7 +365,7 @@ function amrapBlock(block: PlannedBlock, program: string, key: string, descripti
   const button = el('button', undefined, { type: 'button', className: 'amrap' })
   button.title = 'Record the reps you did'
   if (done === undefined) button.classList.add('pending')
-  button.ariaLabel = `${description}: ${scheme(block)}${noteText(block)}${weightText(block)}${done === undefined ? '' : `, ${done} reps done`}`
+  button.ariaLabel = `${description}: ${scheme(block)}${weightText(block)}${noteText(block)}${done === undefined ? '' : `, ${done} reps done`}`
   const reps = el('span', String(done ?? block.reps))
   if (done !== undefined) {
     reps.className = done >= block.reps ? 'done success' : 'done'
@@ -330,7 +376,7 @@ function amrapBlock(block: PlannedBlock, program: string, key: string, descripti
     renderPlan()
   })
   const line = el('div')
-  line.append(button)
+  line.append(button, ...note())
   return line
 }
 
@@ -372,7 +418,8 @@ function planTable(weeks: PlannedWeek[], names: Map<string, string>, dayNumbers:
         const cell = row.appendChild(el('td'))
         for (const block of line?.blocks ?? []) {
           if (block.key === undefined) {
-            cell.append(el('div', scheme(block) + noteText(block) + weightText(block)))
+            const line = cell.appendChild(el('div', scheme(block) + weightText(block)))
+            if (block.note !== undefined) line.append(noteElement(block.note, hintOf(program, block.note)))
             continue
           }
           cell.append(amrapBlock(block, program, block.key, `Reps done, week ${weeks[i].week} day ${dayNumbers.get(realDay)}`))
@@ -403,17 +450,20 @@ function renderLifts() {
     for (const { label, lift } of rows) {
       if (!lift) continue
       const row = group.appendChild(el('div', undefined, { className: 'lift' }))
-      const choice = resolveChoice(lift, choices[label])
+      const optional = canBeNone(e.program, lift)
+      const choice = resolveChoice(lift, choices[label], optional)
       const customIndex = lift.options.length
+      const noneIndex = customIndex + 1
 
       const select = row.appendChild(el('label', label)).appendChild(el('select'))
       lift.options.forEach((name, i) => select.add(new Option(name, String(i))))
       select.add(new Option('Custom…', String(customIndex)))
-      select.selectedIndex = choice.custom === undefined ? lift.options.indexOf(choice.option) : customIndex
+      if (optional) select.add(new Option('None', String(noneIndex)))
+      select.selectedIndex = choice.none ? noneIndex : choice.custom === undefined ? lift.options.indexOf(choice.option) : customIndex
 
       select.addEventListener('change', () => {
         const i = select.selectedIndex
-        choices[label] = i === customIndex ? { custom: '' } : { option: lift.options[i] }
+        choices[label] = i === noneIndex ? { none: true } : i === customIndex ? { custom: '' } : { option: lift.options[i] }
         save()
         renderLifts()
         renderMaxes()
@@ -439,7 +489,9 @@ function renderLifts() {
 
 function summarizeLifts() {
   const names = selectedEntries().filter(parsed).flatMap((e) =>
-    e.program.lifts.filter((lift) => lift.primary).map((lift) => liftName(lift, state.choices[e.id]?.[lift.label])))
+    e.program.lifts
+      .filter((lift) => lift.primary && !noneLabels(e.program, state.choices[e.id] ?? {}).has(lift.label))
+      .map((lift) => liftName(lift, state.choices[e.id]?.[lift.label])))
   liftsSummary.textContent = [...new Set(names)].join(', ')
 }
 
@@ -495,13 +547,15 @@ function renderPlan() {
 
   const selected: SelectedProgram[] = chosen.filter(parsed).map((e) => ({ id: e.id, program: e.program, layout: layoutOf(e) }))
   const names = new Map<string, string>() // liftKey -> name to show
+  const hidden = new Set<string>() // liftKeys the user chose none for
   const maxes: Record<string, number> = {}
   for (const { id, program } of selected) {
+    for (const label of noneLabels(program, state.choices[id] ?? {})) hidden.add(liftKey(id, label))
     const programNames = displayNames(program, state.choices[id] ?? {})
     for (const [label, name] of programNames) names.set(liftKey(id, label), name)
     for (const [label, max] of Object.entries(maxesByLabel(program, programNames, state.maxes))) maxes[liftKey(id, label)] = max
   }
-  const { weeks } = plan(selected, maxes, state.rounding, state.results)
+  const { weeks } = withoutLifts(plan(selected, maxes, state.rounding, state.results), hidden, liftKey)
 
   // Training days are numbered 1, 2, 3… in order, across the whole plan, so rest days leave no gaps.
   const used = [...new Set(weeks.flatMap((w) => w.days.map((d) => d.day)))].sort((a, b) => a - b)
@@ -547,11 +601,24 @@ function pager(title: string, thing: string, shown: number, count: number, go: (
   return nav
 }
 
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)')
+
+// A short fade and nudge from the side the user is heading to, so a changed page is noticed.
+function slideIn(target: Element | null, direction: 1 | -1) {
+  if (!target || reducedMotion.matches) return
+  target.animate(
+    [{ opacity: 0, transform: `translateX(${direction * 0.75}rem)` }, { opacity: 1, transform: 'none' }],
+    { duration: 200, easing: 'ease-out' },
+  )
+}
+
 function weekNav(weeks: PlannedWeek[], shown: number): HTMLElement {
   return pager(`Week ${weeks[shown].week}`, 'week', shown, weeks.length, (to) => {
+    const direction = to > shown ? 1 : -1
     state.week = to
     save()
     renderPlan()
+    slideIn(output.lastElementChild, direction)
   })
 }
 
@@ -569,8 +636,10 @@ function renderSteps() {
   steps[shownStep].open = true // the shared name closes the others
   const title = query<HTMLElement>(steps[shownStep], '.step-title').textContent ?? ''
   stepNav.replaceChildren(pager(title, 'step', shownStep, steps.length, (to) => {
+    const direction = to > shownStep ? 1 : -1
     shownStep = to
     renderSteps()
+    slideIn(query(steps[shownStep], '.step-body'), direction)
   }))
 }
 
@@ -595,6 +664,30 @@ fullControlBox.addEventListener('change', () => {
 })
 
 settingsEl.open = state.showSettings
+
+// The configuration opens like a slit widening into a box, and closes the same way back. <details> flips
+// open at once, so the toggle is handled here to keep it open while the closing animation plays.
+const settingsBody = query<HTMLElement>(settingsEl, '#settings-body')
+let settingsMotion: Animation | undefined
+query(settingsEl, 'summary').addEventListener('click', (event) => {
+  if (reducedMotion.matches) return
+  event.preventDefault()
+  settingsMotion?.finish()
+  const opening = !settingsEl.open
+  if (opening) settingsEl.open = true
+  const height = `${settingsBody.scrollHeight}px`
+  const shut = { height: '0px', opacity: 0, clipPath: 'inset(50% 0 50% 0)' }
+  const wide = { height, opacity: 1, clipPath: 'inset(0% 0 0% 0)' }
+  settingsBody.style.overflow = 'hidden'
+  const motion = (settingsMotion = settingsBody.animate(opening ? [shut, wide] : [wide, shut], {
+    duration: 280,
+    easing: 'cubic-bezier(0.2, 0.7, 0.2, 1)',
+  }))
+  motion.addEventListener('finish', () => {
+    settingsBody.style.overflow = ''
+    if (!opening) settingsEl.open = false
+  })
+})
 settingsEl.addEventListener('toggle', () => {
   state.showSettings = settingsEl.open
   save()
@@ -659,11 +752,11 @@ exportButton.addEventListener('click', async () => {
   }
 })
 
-function showNotice(text: string, buttons: [string, () => void][]) {
+function showNotice(text: string, buttons: [label: string, action: () => void, accept?: true][]) {
   notice.replaceChildren(el('p', text))
   const row = notice.appendChild(el('div', undefined, { className: 'notice-buttons' }))
-  for (const [label, action] of buttons) {
-    const button = row.appendChild(el('button', label, { type: 'button', className: 'button' }))
+  for (const [label, action, accept] of buttons) {
+    const button = row.appendChild(el('button', label, { type: 'button', className: accept ? 'button accept' : 'button' }))
     button.addEventListener('click', () => {
       notice.hidden = true
       action()
@@ -709,8 +802,8 @@ function openLink() {
   } else {
     const names = setup.programs.map((id) => byId.get(id)?.name).join(', ') || 'no programs'
     showNotice(`This link has a setup for ${names}. Using it replaces your programs, their layout and lift choices, and the rounding.`, [
-      ['Use it', () => useSetup(setup)],
-      ['Keep mine', () => {}],
+      ['Use new program', () => useSetup(setup), true],
+      ['Keep current', () => {}],
     ])
   }
 }

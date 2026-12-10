@@ -5,8 +5,13 @@ import type { Block, Lift, Program, ProgramDay } from './types.ts'
 
 const HEADER = /^day\s+(\d+)\s*:\s*week\s+(.+)$/i
 const WEEK_HEADER = /^week\s+(\d[\d\s/-]*)$/i // shorthand for Day 1, no colon
+const HINT = /^\(([^()]*)\)\s*:(.*)$/ // "(EMOM): explanation" in the front matter
 const MAX_DAYS = 7 // a program fits in a week
-const BLOCK = /^(?:(\d+)x)?(\d+)(?:\(([^()]*)\))?(\+)?(?:\s+(\d+(?:\.\d+)?)%)?(?:\s+([\w-]+):([\w-]+))?$/
+const BLOCK = /^(?:(\d+)x)?(\d+)(?:-(\d+))?(?:\(([^()]*)\))?(\+)?(?:\(([^()]*)\))?(?:\s+(\d+(?:\.\d+)?)%)?(?:\s+([\w-]+):([\w-]+))?$/
+const NAME = '[a-z]+(?:_[a-z]+)*' // a variable: snake_case, lowercase letters only
+const BRACKET_BLOCK = /^(?:(\d+)x)?\[([^\]]*)\](?:\(([^()]*)\))?(?:\s+(\d+(?:\.\d+)?)%)?(?:\s+([\w-]+):([\w-]+))?$/
+const ASSIGN = new RegExp(`^(\\d+)\\+\\s*=>\\s*(${NAME})$`) // 11+=>r
+const READ = new RegExp(`^(${NAME})(?:\\s*([+-])\\s*(\\d+))?$`) // r, r+2, r-2
 
 class ProgramSyntaxError extends Error {
   line: number
@@ -24,7 +29,7 @@ export function parse(text: string): Program {
   const front = divider === -1 ? [] : stripped.slice(0, divider)
   const body = divider === -1 ? stripped : stripped.slice(divider + 1)
 
-  const { name, lifts } = parseFrontMatter(front)
+  const { name, hints, lifts } = parseFrontMatter(front)
   const days: Days = new Map()
   const usedLabels = new Set<string>()
   let section: Section | null = null
@@ -69,7 +74,18 @@ export function parse(text: string): Program {
     }
   }
 
-  return { ...(name && { name }), lifts: lifts.map(({ lift }) => lift), ...toProgram(days) }
+  const result = toProgram(days)
+  const usedNotes = new Set(result.days.flatMap((d) => d.weeks.flatMap((w) => w.lines.flatMap((l) => l.blocks.map((b) => b.note)))))
+  for (const [note, { line }] of hints) {
+    if (!usedNotes.has(note)) throw new ProgramSyntaxError(line, `hint for "(${note})" matches no note in the program`)
+  }
+  const hintText = Object.fromEntries([...hints].map(([note, { text }]) => [note, text]))
+  return {
+    ...(name && { name }),
+    ...(hints.size > 0 && { hints: hintText }),
+    lifts: lifts.map(({ lift }) => lift),
+    ...result,
+  }
 }
 
 interface Entry {
@@ -104,11 +120,27 @@ function joinContinuations(raw: Entry[]): Entry[] {
 
 // "Name: Text", "Label[*]: Option, Option" and "List[]: Option, Option" lines -> { name, lifts: [{ lift, line }] }
 // A list ("Lifts[]") is never returned: references to it are expanded in place.
-function parseFrontMatter(entries: Entry[]): { name?: string; lifts: { lift: Lift; line: number }[] } {
+function parseFrontMatter(entries: Entry[]): {
+  name?: string
+  hints: Map<string, { text: string; line: number }>
+  lifts: { lift: Lift; line: number }[]
+} {
   const found: { lift: Lift; line: number }[] = []
   const lists = new Map<string, { options: string[]; line: number }>() // lower-cased name -> raw options
+  const hints = new Map<string, { text: string; line: number }>()
   let name: { text: string; line: number } | null = null
   for (const { no, text } of entries) {
+    const hint = HINT.exec(text)
+    if (hint) {
+      const note = hint[1].trim()
+      const explanation = hint[2].trim()
+      if (!note) throw new ProgramSyntaxError(no, 'the note in brackets is empty')
+      if (!explanation) throw new ProgramSyntaxError(no, `hint for "(${note})" is empty`)
+      const earlier = hints.get(note)
+      if (earlier) throw new ProgramSyntaxError(no, `hint for "(${note})" already defined at line ${earlier.line}`)
+      hints.set(note, { text: explanation, line: no })
+      continue
+    }
     const colon = text.indexOf(':')
     const rawLabel = colon === -1 ? '' : text.slice(0, colon).trim()
     const primary = rawLabel.endsWith('*')
@@ -158,7 +190,7 @@ function parseFrontMatter(entries: Entry[]): { name?: string; lifts: { lift: Lif
       throw new ProgramSyntaxError(line, `list "${listName}[]" needs at least one option`)
     }
   }
-  return { name: name?.text, lifts: found }
+  return { name: name?.text, hints, lifts: found }
 }
 
 // "A, B, Lifts[]" -> ["A", "B", "Lifts[]"]. References stay as written until expandOptions.
@@ -254,16 +286,78 @@ function addLine(days: Days, section: Section, no: number, content: string): str
 }
 
 function parseEntry(no: number, entry: string): Block[] {
-  return entry.split(',').map((block) => parseBlock(no, block.trim()))
+  const blocks = entry.split(',').map((block) => parseBlock(no, block.trim()))
+  // A variable is read only after it is assigned, left to right, and is assigned once.
+  const assigned = new Set<string>()
+  for (const { assign, reps } of blocks) {
+    if (typeof reps === 'object' && !assigned.has(reps.variable)) {
+      throw new ProgramSyntaxError(no, `"${reps.variable}" is read before it is assigned, assign it first with a block like "[11+=>${reps.variable}]"`)
+    }
+    if (assign === undefined) continue
+    if (assigned.has(assign)) throw new ProgramSyntaxError(no, `"${assign}" is assigned twice in one line`)
+    assigned.add(assign)
+  }
+  return blocks
+}
+
+// "[11+=>r]" and "[r-2]", with the sets before and the note, percent and action after.
+function parseBracketBlock(no: number, block: string): Block {
+  const match = BRACKET_BLOCK.exec(block)
+  if (!match) {
+    throw new ProgramSyntaxError(no, `cannot read "${block}" as [sets x] [reps] [(note)] [percent %] [success:action]`)
+  }
+  const [, setsText, inside, noteText, percentText, trigger, action] = match
+  const sets = setsText === undefined ? 1 : Number(setsText)
+  if (sets < 1) throw new ProgramSyntaxError(no, `"${block}": sets must be at least 1`)
+  const note = noteText?.trim()
+  if (note === '') throw new ProgramSyntaxError(no, `"${block}": the note in brackets is empty`)
+  const percent = percentText === undefined ? undefined : Number(percentText)
+
+  const result: Block = { sets, reps: 0 }
+  const assign = ASSIGN.exec(inside.trim())
+  const read = READ.exec(inside.trim())
+  if (assign) {
+    const target = Number(assign[1])
+    if (target < 1) throw new ProgramSyntaxError(no, `"${block}": reps must be at least 1`)
+    if (sets > 1) {
+      const pct = percentText === undefined ? '' : ` ${percentText}%`
+      throw new ProgramSyntaxError(no, `"${block}" is ambiguous, use "${sets - 1}x${target}${pct}, 1x[${target}+=>${assign[2]}]${pct}"`)
+    }
+    result.reps = target
+    result.amrap = true
+    result.assign = assign[2]
+  } else if (read) {
+    result.reps = { variable: read[1], offset: read[2] === undefined ? 0 : Number(`${read[2]}${read[3]}`) }
+  } else if (inside.includes('=>')) {
+    throw new ProgramSyntaxError(no, `"${block}": the left of "=>" is only a number and "+", like "[11+=>r]", and a variable is lowercase letters and "_"`)
+  } else if (/^\d+\+?$/.test(inside.trim())) {
+    throw new ProgramSyntaxError(no, `"${block}": brackets are only for variables, write "${inside.trim()}" without them`)
+  } else {
+    throw new ProgramSyntaxError(no, `"${block}": brackets hold "[11+=>name]" or "[name]", "[name+2]", "[name-2]", where a name is lowercase letters and "_"`)
+  }
+
+  if (trigger !== undefined) checkAction(no, block, trigger, action, result.amrap === true)
+  if (note !== undefined) result.note = note
+  if (percent !== undefined) result.percent = percent
+  if (action !== undefined) result.onSuccess = action
+  return result
+}
+
+function checkAction(no: number, block: string, trigger: string, action: string, amrap: boolean) {
+  if (!TRIGGERS.includes(trigger)) {
+    throw new ProgramSyntaxError(no, `"${block}": unknown trigger "${trigger}" (use ${TRIGGERS.join(', ')})`)
+  }
+  if (!actionNames.includes(action)) {
+    throw new ProgramSyntaxError(no, `"${block}": unknown action "${action}" (use ${actionNames.join(', ')})`)
+  }
+  if (!amrap) throw new ProgramSyntaxError(no, `"${block}": ${trigger}:${action} needs an AMRAP block, add "+" after the reps`)
 }
 
 function parseBlock(no: number, block: string): Block {
-  if (/^(?:\d+x)?\d+\s*-\s*\d+/.test(block)) {
-    throw new ProgramSyntaxError(no, `"${block}": rep ranges are not supported, write one number`)
-  }
   if (/^(?:\d+x)?\d+\*/.test(block)) {
     throw new ProgramSyntaxError(no, `"${block}": AMRAP is written with "+", like "${block.replace('*', '+')}"`)
   }
+  if (/^(?:\d+x)?\[/.test(block)) return parseBracketBlock(no, block)
   const match = BLOCK.exec(block)
   if (!match) {
     throw new ProgramSyntaxError(no, `cannot read "${block}" as [sets x] reps [+] [percent %] [success:action]`)
@@ -271,33 +365,35 @@ function parseBlock(no: number, block: string): Block {
 
   const sets = match[1] === undefined ? 1 : Number(match[1])
   const reps = Number(match[2])
-  const note = match[3]?.trim()
-  const amrap = match[4] === '+'
-  const percent = match[5] === undefined ? undefined : Number(match[5])
+  const maxReps = match[3] === undefined ? undefined : Number(match[3])
+  if (match[4] !== undefined && match[6] !== undefined) {
+    throw new ProgramSyntaxError(no, `"${block}": a block has one note, before or after the "+"`)
+  }
+  const note = (match[4] ?? match[6])?.trim()
+  const amrap = match[5] === '+'
+  const percent = match[7] === undefined ? undefined : Number(match[7])
 
   if (note === '') throw new ProgramSyntaxError(no, `"${block}": the note in brackets is empty`)
 
   if (sets < 1) throw new ProgramSyntaxError(no, `"${block}": sets must be at least 1`)
   if (reps < 1) throw new ProgramSyntaxError(no, `"${block}": reps must be at least 1`)
+  if (maxReps !== undefined) {
+    if (maxReps <= reps) throw new ProgramSyntaxError(no, `"${block}": rep range must go up, like "${reps}-${reps + 2}"`)
+    if (percent !== undefined) throw new ProgramSyntaxError(no, `"${block}": rep ranges are only for blocks without a percent`)
+    if (amrap) throw new ProgramSyntaxError(no, `"${block}": an AMRAP needs one target, not a rep range`)
+  }
   if (amrap && sets > 1) {
-    const pct = percent === undefined ? '' : ` ${match[5]}%`
+    const pct = percent === undefined ? '' : ` ${match[7]}%`
     throw new ProgramSyntaxError(
       no,
       `"${block}" is ambiguous, use "${sets - 1}x${reps}${pct}, 1x${reps}+${pct}"`,
     )
   }
-  const [, , , , , , trigger, action] = match
-  if (trigger !== undefined) {
-    if (!TRIGGERS.includes(trigger)) {
-      throw new ProgramSyntaxError(no, `"${block}": unknown trigger "${trigger}" (use ${TRIGGERS.join(', ')})`)
-    }
-    if (!actionNames.includes(action)) {
-      throw new ProgramSyntaxError(no, `"${block}": unknown action "${action}" (use ${actionNames.join(', ')})`)
-    }
-    if (!amrap) throw new ProgramSyntaxError(no, `"${block}": ${trigger}:${action} needs an AMRAP block, add "+" after the reps`)
-  }
+  const [, , , , , , , , trigger, action] = match
+  if (trigger !== undefined) checkAction(no, block, trigger, action, amrap)
 
   const result: Block = { sets, reps }
+  if (maxReps !== undefined) result.maxReps = maxReps
   if (note !== undefined) result.note = note
   if (percent !== undefined) result.percent = percent
   if (amrap) result.amrap = true
