@@ -18,9 +18,9 @@ test('weight is max * percent / 100, unrounded', () => {
   assert.equal(firstBlocks(p)[0].weight, (201 * 72.5) / 100)
 })
 
-test('blocks without a percent get no weight', () => {
+test('blocks without a percent get no weight, but a key to record one under', () => {
   const p = plan(solo(parse(lines('Day 1: Week 1', 'Lift: 4x12'))), {})
-  assert.deepEqual(firstBlocks(p), [{ sets: 4, reps: 12 }])
+  assert.deepEqual(firstBlocks(p), [{ sets: 4, reps: 12, key: '1.1.Lift.0' }])
 })
 
 test('amrap is kept alongside the weight', () => {
@@ -76,7 +76,7 @@ test('bench_3x_basic with a main lift max of 200', () => {
 
   const day1 = weeks[0].days[0].lines
   assert.deepEqual(day1[0].blocks, [{ sets: 5, reps: 5, percent: 75, weight: 150 }])
-  assert.deepEqual(day1[1].blocks, [{ sets: 4, reps: 12 }])
+  assert.deepEqual(day1[1].blocks, [{ sets: 4, reps: 12, key: '1.1.Accessory 1.0' }])
 
   const day3Week4 = weeks[3].days[2].lines[0].blocks
   assert.deepEqual(day3Week4, [{ sets: 1, reps: 5, note: 'OR-MAX', percent: 85, weight: 170, amrap: true, onSuccess: 'increase-max', key: '4.3.Main Lift.0' }])
@@ -221,7 +221,7 @@ test('a 1-week program repeats every week beside a longer one', () => {
   assert.deepEqual(weeks.map((w) => w.days.map((d) => d.day)), [[1, 2], [1, 2], [1, 2]])
   assert.deepEqual(weeks.map((w) => w.days[1].lines[1].blocks[0].key), ['1.1.Bench.0', '2.1.Bench.0', '3.1.Bench.0'])
   assert.deepEqual(weeks.map((w) => w.days[1].lines[1].blocks[0].weight), [100, 100, 102.5])
-  assert.deepEqual(weeks.map((w) => w.days[1].lines[0].blocks), Array(3).fill([{ sets: 3, reps: 10 }]))
+  assert.deepEqual(weeks.map((w) => w.days[1].lines[0].blocks), [1, 2, 3].map((week) => [{ sets: 3, reps: 10, key: `${week}.1.Curl.0` }]))
 })
 
 test('only 1-week programs combine with any length', () => {

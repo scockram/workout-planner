@@ -6,10 +6,13 @@ import { board, cancelDragging, chipId } from './board.ts'
 import type { Chip } from './board.ts'
 import { DEFAULT_STRATEGY, STEP, strategies } from './rounding.ts'
 import { loadSettings, saveSettings } from './settings.ts'
+import { blockTable, scheme } from './export.ts'
 import { fromLink, toLink } from './share.ts'
 import type { Setup } from './share.ts'
+import { CUSTOM, formatCustom, parseCustom, withCustom } from './custom.ts'
+import type { CustomExercise } from './custom.ts'
 import { canBeNone, displayNames, liftName, liftRows, maxLabels, maxesByLabel, noneLabels, resolveChoice, withoutLifts } from './lifts.ts'
-import type { Choice, Layout, PlannedBlock, PlannedWeek, Program, Results, SelectedProgram, Strategy, Theme } from './types.ts'
+import type { Choice, CustomDay, Layout, PlannedBlock, PlannedWeek, Program, Results, SelectedProgram, Strategy, Theme } from './types.ts'
 
 // querySelector that throws instead of returning null: the markup is ours, so a miss is a bug.
 function query<T extends Element>(root: ParentNode, selector: string): T {
@@ -56,6 +59,7 @@ const DEFAULT_LENGTH = 4
 const firstVisit = (catalog.find((e) => e.length === DEFAULT_LENGTH) ?? catalog[0])?.id
 
 interface State {
+  trainee: boolean // trainee-mode shows only the initial maxes; trainer-mode is the default
   programs: string[]
   layouts: Record<string, Layout>
   maxes: Record<string, string>
@@ -63,12 +67,14 @@ interface State {
   fullControl: boolean
   choices: Record<string, Record<string, Choice>>
   results: Record<string, Results>
+  custom: Record<number, CustomDay> // by real day
   week: number
   showSettings: boolean
   theme?: Theme // undefined follows the system setting
 }
 const saved = loadSettings(localStorage)
 const state: State = {
+  trainee: saved.trainee ?? false,
   programs: saved.programs === undefined ? (firstVisit === undefined ? [] : [firstVisit]) : cleanSelection(saved.programs),
   layouts: saved.layouts ?? {},
   maxes: saved.maxes ?? {},
@@ -76,6 +82,7 @@ const state: State = {
   fullControl: saved.fullControl ?? false,
   choices: saved.choices ?? {},
   results: saved.results ?? {},
+  custom: saved.custom ?? {},
   week: saved.week ?? 0,
   showSettings: saved.showSettings ?? true,
   theme: saved.theme,
@@ -87,7 +94,7 @@ const layoutOf = (e: Entry & { program: Program }) => resolveLayout(e.program, s
 const parsed = (e: Entry): e is Entry & { program: Program } => e.program !== undefined
 
 const app = query<HTMLElement>(document, '#app')
-// The configuration: the three steps of setting up as an accordion (one open at a time, through the shared
+// The configuration: the steps of setting up as an accordion (one open at a time, through the shared
 // name), then the options that are not a step.
 const step = (id: string, title: string, body: string) => `
   <details class="step" name="step">
@@ -116,19 +123,29 @@ app.innerHTML = `
         <label class="toggle" id="full-control-label" hidden>
           <input id="full-control" type="checkbox" role="switch" /><span class="switch"></span>Show all the options
         </label>
-        <div class="lifts" id="lifts"></div>`)}${step('maxes', 'Initial Maxes', `
+        <div class="lifts" id="lifts"></div>`)}${step('custom', 'Custom Exercises', `
+        <div class="custom-days" id="custom-days"></div>`)}${step('maxes', 'Initial Maxes', `
         <div class="maxes" id="maxes"></div>`)}
       </div>
+      <label id="rounding-label">Rounding (${STEP}kg) <select id="rounding"></select></label>
     </div>
-    <div class="options">
-      <label>Rounding (${STEP}kg) <select id="rounding"></select></label>
+    <div class="options" id="options">
       <div class="export">
         <div class="export-row">
           <button type="button" class="button" id="export">Share program with link</button>
+          <label class="check"><input type="checkbox" id="share-trainee" />Share in trainee-mode</label>
           <span class="export-status" id="export-status" role="status"></span>
         </div>
         <input type="text" class="export-link" id="export-link" readonly aria-label="Link to this setup" hidden />
       </div>
+    </div>
+    <div class="options block-bar">
+      <div class="block-actions">
+        <button type="button" class="button" id="export-block">Export Block</button>
+        <span class="export-status" id="block-status" role="status"></span>
+        <button type="button" class="button" id="new-block">New Block</button>
+      </div>
+      <textarea class="export-table" id="export-table" readonly aria-label="The block as a table" hidden></textarea>
     </div>
     </div>
   </details>
@@ -140,6 +157,7 @@ const picker = query<HTMLElement>(app, '#picker')
 const pickerButton = query<HTMLButtonElement>(app, '#picker-button')
 const pickerSummary = query<HTMLElement>(app, '#picker-summary')
 const pickerList = query<HTMLElement>(app, '#picker-list')
+const roundingLabel = query<HTMLElement>(app, '#rounding-label')
 const roundingSelect = query<HTMLSelectElement>(app, '#rounding')
 const weekLayout = query<HTMLElement>(app, '#week-layout')
 const boardEl = query<HTMLElement>(app, '#board')
@@ -151,10 +169,18 @@ const maxesEl = query<HTMLElement>(app, '#maxes')
 const programsSummary = query<HTMLElement>(app, '#programs-summary')
 const liftsSummary = query<HTMLElement>(app, '#lifts-summary')
 const maxesSummary = query<HTMLElement>(app, '#maxes-summary')
+const customSummary = query<HTMLElement>(app, '#custom-summary')
+const customDaysEl = query<HTMLElement>(app, '#custom-days')
 const output = query<HTMLElement>(app, '#plan')
 const settingsEl = query<HTMLDetailsElement>(app, '#settings')
 const darkBox = query<HTMLInputElement>(app, '#dark')
 const exportButton = query<HTMLButtonElement>(app, '#export')
+const optionsEl = query<HTMLElement>(app, '#options')
+const shareTrainee = query<HTMLInputElement>(app, '#share-trainee')
+const exportBlockButton = query<HTMLButtonElement>(app, '#export-block')
+const newBlockButton = query<HTMLButtonElement>(app, '#new-block')
+const blockStatus = query<HTMLElement>(app, '#block-status')
+const exportTable = query<HTMLTextAreaElement>(app, '#export-table')
 const exportLink = query<HTMLInputElement>(app, '#export-link')
 const exportStatus = query<HTMLElement>(app, '#export-status')
 const notice = query<HTMLElement>(app, '#notice')
@@ -277,8 +303,6 @@ resetButton.addEventListener('click', () => {
 
 const noteText = ({ note }: PlannedBlock) => (note === undefined ? '' : ` (${note})`)
 const weightText = ({ weight }: PlannedBlock) => (weight === undefined ? '' : ` ${weight}kg`)
-const scheme = ({ sets, reps, maxReps, amrap, estimate }: PlannedBlock) =>
-  `${sets}x${reps}${estimate ? '?' : ''}${maxReps === undefined ? '' : `-${maxReps}`}${amrap ? '+' : ''}`
 
 let hintCount = 0
 
@@ -321,8 +345,8 @@ const hintOf = (program: string, note: string) => byId.get(program)?.program?.hi
 let editing: string | null = null // the program and key of the AMRAP whose reps are being typed, if any
 
 // An AMRAP shows as text. Clicking it swaps its reps for a box to type the reps done; Enter or leaving the box
-// records them, Escape drops the change, and an empty box forgets the result. A recorded result is bold, and
-// green when it reached the target.
+// records them, Escape drops the change, and an empty box forgets the result. A recorded result is bold and
+// coloured: green when it reached the target, the accent colour when it did not.
 function amrapBlock(block: PlannedBlock, program: string, key: string, description: string): HTMLElement {
   const done = state.results[program]?.[key]
   const rest = `${block.amrap ? '+' : ''}${weightText(block)}`
@@ -362,7 +386,7 @@ function amrapBlock(block: PlannedBlock, program: string, key: string, descripti
     return line
   }
 
-  const button = el('button', undefined, { type: 'button', className: 'amrap' })
+  const button = el('button', undefined, { type: 'button', className: 'record' })
   button.title = 'Record the reps you did'
   if (done === undefined) button.classList.add('pending')
   button.ariaLabel = `${description}: ${scheme(block)}${weightText(block)}${noteText(block)}${done === undefined ? '' : `, ${done} reps done`}`
@@ -380,7 +404,64 @@ function amrapBlock(block: PlannedBlock, program: string, key: string, descripti
   return line
 }
 
-// One table: Lift down the left, a column per week. Each real day opens with a full-width heading row,
+// A block with no percent has no weight of its own. After its reps comes a "kg" the user can click to record
+// the weight they used: the same box and keys as an AMRAP, but never required and never a success or a failure.
+function weightBlock(block: PlannedBlock, program: string, key: string, description: string): HTMLElement {
+  const done = state.results[program]?.[key]
+  const note = () => (block.note === undefined ? [] : [noteElement(block.note, hintOf(program, block.note))])
+  const editKey = `${program}\n${key}`
+  const line = el('div')
+
+  if (editing === editKey) {
+    const input = el('input', undefined, {
+      type: 'number', min: '0', step: 'any', className: 'weight', value: String(done ?? ''),
+    })
+    input.ariaLabel = description
+    let finished = false
+    const finish = (record: boolean) => {
+      if (finished) return
+      finished = true
+      if (record) {
+        const byKey = (state.results[program] ??= {})
+        const kg = Number(input.value)
+        if (input.value === '' || !Number.isFinite(kg) || kg < 0) delete byKey[key]
+        else byKey[key] = kg
+        save()
+      }
+      editing = null
+      renderPlan()
+    }
+    input.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') finish(true)
+      else if (event.key === 'Escape') finish(false)
+    })
+    input.addEventListener('blur', () => finish(true))
+    line.append(`${scheme(block)} `, input, 'kg', ...note())
+    queueMicrotask(() => {
+      input.focus()
+      input.select()
+    })
+    return line
+  }
+
+  const button = el('button', undefined, { type: 'button', className: 'record' })
+  button.title = 'Record the weight you used'
+  button.ariaLabel = `${description}: ${scheme(block)}${noteText(block)}${done === undefined ? '' : `, ${done}kg used`}`
+  if (done === undefined) {
+    button.classList.add('pending')
+    button.append('??kg')
+  } else {
+    button.append(el('span', String(done), { className: 'done' }), 'kg')
+  }
+  button.addEventListener('click', () => {
+    editing = editKey
+    renderPlan()
+  })
+  line.append(`${scheme(block)} `, button, ...note())
+  return line
+}
+
+// One table: lifts down the left, a column per week. Each real day opens with a full-width heading row,
 // then a row per line: one program day's lift. A cell holds that line's blocks for that week.
 // `dayNumbers` gives the training days of the whole plan their shown numbers.
 function planTable(weeks: PlannedWeek[], names: Map<string, string>, dayNumbers: Map<number, number>, header = true): HTMLTableElement {
@@ -389,7 +470,7 @@ function planTable(weeks: PlannedWeek[], names: Map<string, string>, dayNumbers:
   const table = el('table', undefined, { className: 'plan' })
   if (header) {
     const head = table.appendChild(el('thead')).appendChild(el('tr'))
-    head.append(el('th', 'Lift'), ...weeks.map(({ week }) => el('th', `Week ${week}`)))
+    head.append(el('th'), ...weeks.map(({ week }) => el('th', `Week ${week}`)))
   }
 
   const body = table.appendChild(el('tbody'))
@@ -401,7 +482,8 @@ function planTable(weeks: PlannedWeek[], names: Map<string, string>, dayNumbers:
     for (const d of dayByWeek) {
       for (const { program, programDay, label } of d?.lines ?? []) {
         if (rows.some((r) => r.program === program && r.programDay === programDay && r.label === label)) continue
-        rows.push({ program, programDay, label, order: state.programs.indexOf(program), seen: rows.length })
+        const order = program === CUSTOM ? state.programs.length : state.programs.indexOf(program) // custom exercises last
+        rows.push({ program, programDay, label, order, seen: rows.length })
       }
     }
     rows.sort((a, b) => a.order - b.order || a.programDay - b.programDay || a.seen - b.seen)
@@ -409,6 +491,7 @@ function planTable(weeks: PlannedWeek[], names: Map<string, string>, dayNumbers:
     const heading = body.appendChild(el('tr', undefined, { className: 'day' }))
       .appendChild(el('th', undefined, { colSpan: weeks.length + 1, scope: 'colgroup' }))
     heading.append(el('span', `Day ${dayNumbers.get(realDay)}`))
+    if (settingsEl.open && !state.trainee) heading.append(customSwitch(realDay, dayNumbers.get(realDay)!))
 
     for (const { program, programDay, label } of rows) {
       const row = body.appendChild(el('tr'))
@@ -417,6 +500,10 @@ function planTable(weeks: PlannedWeek[], names: Map<string, string>, dayNumbers:
         const line = d?.lines.find((l) => l.program === program && l.programDay === programDay && l.label === label)
         const cell = row.appendChild(el('td'))
         for (const block of line?.blocks ?? []) {
+          if (block.key !== undefined && !block.amrap) {
+            cell.append(weightBlock(block, program, block.key, `Weight used, week ${weeks[i].week} day ${dayNumbers.get(realDay)}`))
+            continue
+          }
           if (block.key === undefined) {
             const line = cell.appendChild(el('div', scheme(block) + weightText(block)))
             if (block.note !== undefined) line.append(noteElement(block.note, hintOf(program, block.note)))
@@ -532,7 +619,15 @@ function summarizeMaxes() {
   maxesSummary.textContent = missing ? `${missing} not set` : ''
 }
 
+// The plan, then the Custom Exercises step, which follows the plan's training days.
 function renderPlan() {
+  drawPlan()
+  renderCustom()
+}
+
+function drawPlan() {
+  planDayNumbers = new Map()
+  drawn = undefined
   output.replaceChildren()
   const chosen = selectedEntries()
   if (chosen.length === 0) {
@@ -555,11 +650,12 @@ function renderPlan() {
     for (const [label, name] of programNames) names.set(liftKey(id, label), name)
     for (const [label, max] of Object.entries(maxesByLabel(program, programNames, state.maxes))) maxes[liftKey(id, label)] = max
   }
-  const { weeks } = withoutLifts(plan(selected, maxes, state.rounding, state.results), hidden, liftKey)
+  const { weeks } = withCustom(withoutLifts(plan(selected, maxes, state.rounding, state.results), hidden, liftKey), customExercises())
 
   // Training days are numbered 1, 2, 3… in order, across the whole plan, so rest days leave no gaps.
   const used = [...new Set(weeks.flatMap((w) => w.days.map((d) => d.day)))].sort((a, b) => a - b)
-  const dayNumbers = new Map(used.map((realDay, i) => [realDay, i + 1]))
+  const dayNumbers = (planDayNumbers = new Map(used.map((realDay, i) => [realDay, i + 1])))
+  drawn = { weeks, names, dayNumbers }
 
   // On a phone one week shows at a time, with buttons to move between weeks. Elsewhere, every week.
   if (!phone.matches || weeks.length === 0) {
@@ -571,6 +667,112 @@ function renderPlan() {
 }
 
 const phone = matchMedia('(max-width: 40rem)') // keep in step with the phone rule in style.css
+
+// Custom exercises: see "Custom exercises" in specs/PROGRAM.md.
+
+let drawn: { weeks: PlannedWeek[]; names: Map<string, string>; dayNumbers: Map<number, number> } | undefined // the plan as last drawn
+let planDayNumbers = new Map<number, number>() // real day -> the number the plan shows, for the training days
+
+/** The exercises of each custom day that the plan should have. Lines with errors are left out. */
+function customExercises(): Record<number, CustomExercise[]> {
+  return Object.fromEntries(Object.entries(state.custom)
+    .filter(([, { on }]) => on)
+    .map(([day, { text }]) => [day, parseCustom(text).exercises]))
+}
+
+function setCustom(realDay: number, day: CustomDay) {
+  if (day.on || day.text) state.custom[realDay] = day
+  else delete state.custom[realDay]
+  save()
+}
+
+// The "Custom?" switch on a day heading of the plan, shown while the configuration is.
+function customSwitch(realDay: number, shownDay: number): HTMLElement {
+  const label = el('label', undefined, { className: 'toggle custom-switch' })
+  const box = label.appendChild(el('input', undefined, { type: 'checkbox', id: `custom-${realDay}`, checked: state.custom[realDay]?.on ?? false }))
+  box.setAttribute('role', 'switch')
+  box.ariaLabel = `Custom exercises on Day ${shownDay}`
+  label.append(el('span', undefined, { className: 'switch' }), 'Custom?')
+  box.addEventListener('change', () => {
+    setCustom(realDay, { on: box.checked, text: state.custom[realDay]?.text ?? '' })
+    renderPlan()
+    document.getElementById(box.id)?.focus()
+    if (box.checked) openCustomBox(realDay)
+  })
+  return label
+}
+
+// Opens the Custom Exercises step and puts the cursor in this day's box. An opening step's content can't take
+// the focus until it shows, a few frames in.
+function openCustomBox(realDay: number) {
+  settingsEl.open = true
+  if (phone.matches) {
+    shownStep = Math.max(0, steps().indexOf(customStep))
+    renderSteps()
+  } else customStep.open = true
+  const focus = (tries: number) => {
+    const box = document.getElementById(`custom-text-${realDay}`)
+    if (!box) return
+    if (!box.checkVisibility()) return void (tries > 0 && requestAnimationFrame(() => focus(tries - 1)))
+    box.focus({ preventScroll: true })
+    box.scrollIntoView({ block: 'nearest' })
+  }
+  focus(30)
+}
+
+// What the programs put on a real day, to tell the boxes apart.
+function programDaysOn(realDay: number): string {
+  const names = selectedEntries().filter(parsed).flatMap((e) => {
+    const layout = layoutOf(e)
+    return e.program.days.filter(({ day }) => layout[day] === realDay).map(({ day }) => `${e.name} Day ${day}`)
+  })
+  return names.join(', ') || 'Only custom exercises'
+}
+
+let customDrawn = '' // the boxes last drawn, so typing in one does not redraw it
+
+// A box per custom day in the plan. The step shows only when there is one.
+function renderCustom() {
+  const days = Object.entries(state.custom)
+    .flatMap(([day, { on }]) => (on && planDayNumbers.has(Number(day)) ? [Number(day)] : []))
+    .sort((a, b) => a - b)
+  const names = days.flatMap((day) => parseCustom(state.custom[day].text).exercises.map((x) => x.name))
+  customSummary.textContent = [...new Set(names)].join(', ')
+
+  const hidden = days.length === 0
+  if (customStep.hidden !== (hidden || state.trainee)) {
+    customStep.hidden = hidden || state.trainee
+    if (customStep.hidden) customStep.open = false
+    renderSteps()
+  }
+
+  const drawn = JSON.stringify(days.map((day) => [day, planDayNumbers.get(day), programDaysOn(day)]))
+  if (drawn === customDrawn) return
+  customDrawn = drawn
+  customDaysEl.replaceChildren(...days.map(customBox))
+}
+
+function customBox(realDay: number): HTMLElement {
+  const id = `custom-text-${realDay}`
+  const day = el('div', undefined, { className: 'custom-day' })
+  const name = day.appendChild(el('label', undefined, { className: 'custom-day-name', htmlFor: id }))
+  name.append(el('span', `Day ${planDayNumbers.get(realDay)}`), el('span', programDaysOn(realDay), { className: 'meta' }))
+  const text = state.custom[realDay].text
+  const box = day.appendChild(el('textarea', undefined, {
+    id, value: text, rows: Math.max(3, text.split('\n').length + 1), placeholder: 'Face pull 3x15\nPlank 3x30',
+  }))
+  const errors = day.appendChild(el('div', undefined, { className: 'custom-errors' }))
+  errors.setAttribute('aria-live', 'polite')
+  const showErrors = () => errors.replaceChildren(
+    ...parseCustom(box.value).errors.map(({ line, message }) => el('div', `Line ${line}: ${message}`)))
+  showErrors()
+  box.addEventListener('input', () => {
+    setCustom(realDay, { on: true, text: box.value })
+    showErrors()
+    renderPlan()
+  })
+  return day
+}
 
 // Drawn, not typed: the ‹ › characters sit off-centre in a button.
 function chevron(left: boolean): SVGSVGElement {
@@ -624,7 +826,11 @@ function weekNav(weeks: PlannedWeek[], shown: number): HTMLElement {
 
 // The setup steps are an accordion on a wide screen. On a phone they page like the weeks: one step at a time,
 // with previous and next buttons, starting at the first. Which step is shown is not remembered.
-const steps = [...app.querySelectorAll<HTMLDetailsElement>('.step')]
+// Custom Exercises is hidden while the plan has no custom day, so the steps shown can change.
+const allSteps = [...app.querySelectorAll<HTMLDetailsElement>('.step')]
+const steps = () => allSteps.filter((s) => !s.hidden)
+const maxesStep = query<HTMLDetailsElement>(app, '#maxes-name').closest('details')!
+const customStep = query<HTMLDetailsElement>(app, '#custom-name').closest('details')!
 const stepNav = query<HTMLElement>(app, '#step-nav')
 let shownStep = 0
 
@@ -633,18 +839,24 @@ function renderSteps() {
     stepNav.replaceChildren()
     return
   }
-  steps[shownStep].open = true // the shared name closes the others
-  const title = query<HTMLElement>(steps[shownStep], '.step-title').textContent ?? ''
-  stepNav.replaceChildren(pager(title, 'step', shownStep, steps.length, (to) => {
+  const shown = steps()
+  shownStep = Math.min(shownStep, shown.length - 1)
+  shown[shownStep].open = true // the shared name closes the others
+  if (shown.length === 1) {
+    stepNav.replaceChildren()
+    return
+  }
+  const title = query<HTMLElement>(shown[shownStep], '.step-title').textContent ?? ''
+  stepNav.replaceChildren(pager(title, 'step', shownStep, shown.length, (to) => {
     const direction = to > shownStep ? 1 : -1
     shownStep = to
     renderSteps()
-    slideIn(query(steps[shownStep], '.step-body'), direction)
+    slideIn(query(shown[shownStep], '.step-body'), direction)
   }))
 }
 
 phone.addEventListener('change', () => {
-  if (phone.matches) shownStep = Math.max(0, steps.findIndex((s) => s.open))
+  if (phone.matches) shownStep = Math.max(0, steps().findIndex((s) => s.open))
   renderSteps()
 })
 
@@ -691,9 +903,42 @@ query(settingsEl, 'summary').addEventListener('click', (event) => {
 settingsEl.addEventListener('toggle', () => {
   state.showSettings = settingsEl.open
   save()
+  renderPlan() // the Custom? switches show only while the configuration does
 })
 
+// Trainee-mode shows the planning section's Initial Maxes step only. Switching is a secret: toggling the dark
+// mode switch eight times (dark, light, four times over) within five seconds.
+// In trainee-mode the Initial Maxes step stays open: its header does nothing when clicked.
+maxesStep.querySelector('summary')!.addEventListener('click', (event) => {
+  if (state.trainee) event.preventDefault()
+})
+
+function renderMode() {
+  for (const s of allSteps) if (s !== customStep) s.hidden = state.trainee && s !== maxesStep
+  optionsEl.hidden = state.trainee
+  roundingLabel.hidden = state.trainee
+  app.classList.toggle('trainee', state.trainee)
+  if (state.trainee) {
+    for (const s of allSteps) if (s !== maxesStep) s.open = false
+    maxesStep.open = true
+  }
+  renderSteps()
+  renderPlan()
+}
+
+const toggleTimes: number[] = []
+function countToggle() {
+  toggleTimes.push(performance.now())
+  if (toggleTimes.length > 8) toggleTimes.shift()
+  if (toggleTimes.length < 8 || toggleTimes[7] - toggleTimes[0] > 5000) return
+  toggleTimes.length = 0
+  state.trainee = !state.trainee
+  save()
+  renderMode()
+}
+
 darkBox.addEventListener('change', () => {
+  countToggle()
   const chosen = darkBox.checked ? 'dark' : 'light'
   state.theme = chosen === (systemDark.matches ? 'dark' : 'light') ? undefined : chosen
   save()
@@ -721,6 +966,7 @@ document.addEventListener('keydown', (event) => {
 const parsedPrograms = Object.fromEntries(catalog.filter(parsed).map((e) => [e.id, e.program]))
 
 let statusTimer: ReturnType<typeof setTimeout> | undefined
+let blockTimer: ReturnType<typeof setTimeout> | undefined
 
 exportButton.addEventListener('click', async () => {
   const chosen = selectedEntries().filter(parsed)
@@ -728,7 +974,10 @@ exportButton.addEventListener('click', async () => {
     programs: chosen.map((e) => e.id),
     layouts: Object.fromEntries(chosen.map((e) => [e.id, layoutOf(e)])),
     choices: state.choices,
+    // The custom exercises in the plan: those of custom days that are training days.
+    exercises: Object.fromEntries(Object.entries(customExercises()).filter(([day]) => planDayNumbers.has(Number(day)))),
     rounding: state.rounding,
+    ...(shareTrainee.checked && { trainee: true as const }),
   }
   const url = `${location.origin}${location.pathname}?${toLink(setup, parsedPrograms)}`
   if (phone.matches && navigator.share) {
@@ -752,6 +1001,52 @@ exportButton.addEventListener('click', async () => {
   }
 })
 
+// Export Block: the plan with what was recorded, as a Markdown table, copied (or shown to copy by hand).
+exportBlockButton.addEventListener('click', async () => {
+  if (!drawn) return
+  const table = blockTable(drawn.weeks, drawn.names, drawn.dayNumbers, state.results)
+  try {
+    await navigator.clipboard.writeText(table)
+    exportTable.hidden = true
+    blockStatus.textContent = 'Table copied'
+    clearTimeout(blockTimer)
+    blockTimer = setTimeout(() => (blockStatus.textContent = ''), 2000)
+  } catch {
+    exportTable.value = table
+    exportTable.hidden = false
+    exportTable.select()
+  }
+})
+
+// New Block: after confirming, forgets everything recorded (and the week shown on a phone), keeps the maxes and
+// the setup, and opens Initial Maxes for the user to set the new ones.
+newBlockButton.addEventListener('click', () => {
+  showNotice('Start a new block? This deletes the reps and weights you recorded. Your setup and maxes stay.', [
+    ['Start new block', startNewBlock, true],
+    ['Cancel', () => {}],
+  ])
+  notice.scrollIntoView({ block: 'nearest' })
+})
+
+function startNewBlock() {
+  state.results = {}
+  state.week = 0
+  editing = null
+  save()
+  renderPlan()
+  showMaxes()
+}
+
+function showMaxes() {
+  settingsEl.open = true
+  const index = steps().indexOf(maxesStep)
+  if (phone.matches) {
+    shownStep = index
+    renderSteps()
+  } else maxesStep.open = true
+  maxesStep.scrollIntoView({ block: 'nearest' })
+}
+
 function showNotice(text: string, buttons: [label: string, action: () => void, accept?: true][]) {
   notice.replaceChildren(el('p', text))
   const row = notice.appendChild(el('div', undefined, { className: 'notice-buttons' }))
@@ -769,24 +1064,22 @@ function useSetup(setup: Setup) {
   state.programs = cleanSelection(setup.programs)
   Object.assign(state.layouts, setup.layouts)
   Object.assign(state.choices, setup.choices)
+  // The link's custom days become the only ones.
+  state.custom = Object.fromEntries(Object.entries(setup.exercises).map(([day, list]) => [day, { on: true, text: formatCustom(list) }]))
+  customDrawn = '' // the boxes' text changed under them
   state.rounding = setup.rounding
   roundingSelect.value = state.rounding
+  if (setup.trainee) state.trainee = true // a link never takes someone out of trainee-mode
   picked = null
   save()
+  renderMode()
   renderPicker()
   renderLayout()
   renderLifts()
   renderMaxes()
   renderPlan()
   if (missingMaxes() === 0) return
-  // Show where the missing maxes go.
-  settingsEl.open = true
-  const maxesStep = steps.length - 1
-  if (phone.matches) {
-    shownStep = maxesStep
-    renderSteps()
-  } else steps[maxesStep].open = true
-  steps[maxesStep].scrollIntoView({ block: 'nearest' })
+  showMaxes() // where the missing maxes go
 }
 
 function openLink() {
@@ -801,7 +1094,7 @@ function openLink() {
     useSetup(setup) // a first visit: nothing to replace
   } else {
     const names = setup.programs.map((id) => byId.get(id)?.name).join(', ') || 'no programs'
-    showNotice(`This link has a setup for ${names}. Using it replaces your programs, their layout and lift choices, and the rounding.`, [
+    showNotice(`This link has a setup for ${names}. Using it replaces your programs, their layout and lift choices, custom exercises, and the rounding.`, [
       ['Use new program', () => useSetup(setup), true],
       ['Keep current', () => {}],
     ])
@@ -813,6 +1106,5 @@ renderPicker()
 renderLayout()
 renderLifts()
 renderMaxes()
-renderSteps()
-renderPlan()
+renderMode()
 openLink()

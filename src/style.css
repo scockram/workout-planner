@@ -264,6 +264,25 @@ input:focus-visible + .switch {
   outline-offset: 2px;
 }
 
+/* In trainee-mode the one step stays open: no pointer, no chevron, no rule under it. */
+.trainee .step {
+  border-bottom: none;
+}
+
+/* The box's padding below the maxes matches the padding above them (the panel's 0.25rem and the step's 0.25rem). */
+.trainee .steps-panel,
+.trainee .step-body {
+  padding-bottom: 0.25rem;
+}
+
+.trainee .step > summary {
+  cursor: default;
+}
+
+.trainee .step > summary::after {
+  display: none;
+}
+
 .step-title {
   flex: none;
   font-weight: 600;
@@ -391,6 +410,29 @@ label.max {
   gap: 0.75rem;
 }
 
+.block-bar {
+  margin-top: 0.75rem;
+}
+
+.block-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  width: 100%;
+}
+
+textarea.export-table {
+  width: 100%;
+  height: 10rem;
+  font-family: ui-monospace, monospace;
+  font-size: 0.8125rem;
+}
+
+.export-row label.check {
+  padding: 0;
+}
+
 .export-status {
   font-size: 0.875rem;
   color: var(--muted);
@@ -501,6 +543,17 @@ input[type='text'] {
   width: 12rem;
 }
 
+textarea {
+  padding: 0.4rem 0.6rem;
+  font: inherit;
+  font-size: 1rem;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius);
+  resize: vertical;
+}
+
 .field {
   display: grid;
   gap: 0.25rem;
@@ -525,6 +578,45 @@ input[type='text'] {
 
 .lift-group-name {
   font-weight: 600;
+}
+
+/* Custom Exercises: a box per custom day, under the day's name and what the programs put on it, with the
+   lines it can't read listed below. */
+.custom-days {
+  justify-self: stretch;
+  display: grid;
+  gap: 1.25rem;
+}
+
+.custom-day {
+  display: grid;
+  gap: 0.35rem;
+}
+
+label.custom-day-name {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem 0.75rem;
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.custom-day-name .meta {
+  font-size: 0.875rem;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.custom-day textarea {
+  width: 100%;
+  max-width: 24rem;
+}
+
+.custom-errors {
+  font-size: 0.875rem;
+  color: var(--error);
 }
 
 /* Programs picker: a button that opens a list of checkboxes. On a wide screen the list drops down over the
@@ -801,6 +893,7 @@ body.is-dragging * {
 }
 
 table {
+  width: 100%;
   border-collapse: collapse;
   font-variant-numeric: tabular-nums;
 }
@@ -816,6 +909,12 @@ td {
 td {
   min-width: 7.5rem;
   white-space: nowrap;
+}
+
+/* The last column ends flush with the table's edge, in line with the theme switch. */
+th:last-child,
+td:last-child {
+  padding-right: 0;
 }
 
 thead th {
@@ -855,6 +954,33 @@ tbody th {
   left: 0;
 }
 
+/* While the configuration shows, a day heading ends with its "Custom?" switch, flush with the table's edge. */
+.plan tr.day th:has(.custom-switch) {
+  padding-right: 0;
+}
+
+.plan tr.day label.custom-switch {
+  float: right;
+  margin-left: 1.25rem;
+  font-size: 0.875rem;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.custom-switch .switch {
+  width: 1.75rem;
+  height: 1rem;
+}
+
+.custom-switch .switch::after {
+  width: 0.75rem;
+  height: 0.75rem;
+}
+
+.custom-switch input:checked + .switch::after {
+  translate: 0.75rem 0;
+}
+
 .plan tbody tr:first-child th {
   padding-top: 0.5rem;
 }
@@ -881,9 +1007,10 @@ td div + div {
   white-space: pre-wrap;
 }
 
-/* An AMRAP reads as plain text until clicked, then its reps become a box. A recorded result is bold,
-   and green when it reached the target. */
-.plan button.amrap {
+/* A recordable value (an AMRAP's reps, or the weight of a block with no percent) reads as plain text until
+   clicked, then becomes a box. A recorded value is bold and coloured: green when an AMRAP reached its
+   target, the accent colour otherwise. */
+.plan button.record {
   padding: 0;
   font: inherit;
   color: inherit;
@@ -894,17 +1021,24 @@ td div + div {
   cursor: text;
 }
 
-/* Greyed out until reps are recorded. */
-.plan button.amrap.pending {
+/* Greyed out until a value is recorded. */
+.plan button.record.pending {
   color: var(--faint);
 }
 
-.plan button.amrap .done {
+.plan button.record .done {
   font-weight: 700;
+  color: var(--accent);
 }
 
-.plan button.amrap .success {
+.plan button.record .success {
   color: var(--success);
+}
+
+.plan input.weight {
+  width: 4.5rem;
+  height: 1.6rem;
+  padding: 0 0.3rem;
 }
 
 .plan input.reps {

@@ -1,8 +1,10 @@
 // A setup as a link's query string, and back. See "Sharing a setup" in specs/PROGRAM.md.
-// A setup is the selected programs, their layouts and lift choices, and the rounding. Maxes and results stay
-// with whoever opens the link.
+// A setup is the selected programs, their layouts and lift choices, the custom exercises, the rounding, and whether it opens in trainee-mode.
+// Maxes and results stay with whoever opens the link.
 
-import { fits, lengthsCombine, programLength } from './layout.ts'
+import { formatCustom, parseCustom } from './custom.ts'
+import type { CustomExercise } from './custom.ts'
+import { REAL_DAYS, fits, lengthsCombine, programLength } from './layout.ts'
 import { canBeNone, resolveChoice } from './lifts.ts'
 import { DEFAULT_STRATEGY } from './rounding.ts'
 import type { Choice, Layout, Program, Strategy } from './types.ts'
@@ -11,7 +13,11 @@ export interface Setup {
   programs: string[]
   layouts: Record<string, Layout>
   choices: Record<string, Record<string, Choice>>
+  /** The custom exercises in the plan, by real day. */
+  exercises: Record<number, CustomExercise[]>
   rounding: Strategy
+  /** The link opens in trainee-mode. Left out when false. */
+  trainee?: true
 }
 
 /** Why a link can't be opened: made by another version of the app, or anything else wrong with it. */
@@ -47,7 +53,12 @@ export function toLink(setup: Setup, programs: Record<string, Program>): string 
     if (written) s += `-${written}`
   }
   const params = new URLSearchParams({ s })
+  if (setup.trainee) params.append('t', '1')
   for (const name of custom) params.append('c', name)
+  for (let day = 1; day <= REAL_DAYS; day++) {
+    const list = setup.exercises[day] ?? []
+    if (list.length) params.append(`e${day}`, formatCustom(list))
+  }
   return params.toString() // leaves . - _ as they are
 }
 
@@ -60,7 +71,8 @@ export function fromLink(search: string, programs: Record<string, Program>): Set
   if (!match) return { error: 'unreadable' }
 
   const rounding = (Object.keys(ROUNDING) as Strategy[]).find((k) => ROUNDING[k] === match[2]) ?? DEFAULT_STRATEGY
-  const setup: Setup = { programs: [], layouts: {}, choices: {}, rounding }
+  const setup: Setup = { programs: [], layouts: {}, choices: {}, exercises: {}, rounding }
+  if (params.get('t') === '1') setup.trainee = true
   const custom = params.getAll('c')
   const lengths: number[] = []
 
@@ -90,5 +102,13 @@ export function fromLink(search: string, programs: Record<string, Program>): Set
     lengths.push(programLength(program))
   }
   if (!lengthsCombine(lengths)) return { error: 'unreadable' }
+
+  for (let day = 1; day <= REAL_DAYS; day++) {
+    const text = params.get(`e${day}`)
+    if (text === null) continue
+    const { exercises, errors } = parseCustom(text)
+    if (errors.length) return { error: 'unreadable' }
+    if (exercises.length) setup.exercises[day] = exercises
+  }
   return setup
 }

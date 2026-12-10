@@ -218,7 +218,7 @@ A **layout** puts each day of one program on a real day: `{ [programDay]: realDa
 - `maxes` maps `id:label` to that lift's max, as a number: `plan(selected, { '001:Main Lift': 200 })`.
 - `weight = max * percent / 100`. Multiply before dividing to limit float noise.
 - `rounding` is optional, a rounding strategy. With none, weights are the raw result. See Rounding.
-- `results` is optional: the reps the user recorded for AMRAPs, by program id, then by key: `{ [id]: { [key]: reps } }`. The **key** of an AMRAP is `week.day.label.index`, using the program's own day number, where `index` is the block's position in its line as written (`resultKey` in `src/plan.ts`). Every planned AMRAP block carries its `key`. Keys do not depend on the layout, so moving a day keeps its recorded results.
+- `results` is optional: the reps the user recorded for AMRAPs, and the weights for blocks with no percent, by program id, then by key: `{ [id]: { [key]: reps } }`. The **key** of an AMRAP is `week.day.label.index`, using the program's own day number, where `index` is the block's position in its line as written (`resultKey` in `src/plan.ts`). Every planned AMRAP block carries its `key`, and so does every block with no percent and no AMRAP (the key its recorded weight is stored under; custom exercises get one too, from the real day and the exercise's name). Keys do not depend on the layout, so moving a day keeps its recorded results.
 - `plan` walks the blocks in **training order**: week, then real day, then program order, then program day, then line order. An AMRAP whose recorded reps are at least its target and that has an action runs the action, which changes what follows in training order. The weight uses the lift's max as changed by earlier actions, before rounding. With no `results`, nothing changes. Moving days in the layout can change which blocks come after an action.
 - An action changes only its own lift (`id:label`). An `increase-max` in one program does not raise a lift in another, even one with the same name.
 - Variables are resolved in the same walk (see Variables). A planned block's `reps` is always a number. It has `estimate: true` when it was worked out from a variable whose AMRAP has no recorded reps yet, so the target stood in for them. A recorded result of 0 reps counts as recorded. Planned blocks do not carry `assign`.
@@ -228,6 +228,30 @@ A **layout** puts each day of one program on a real day: `{ [programDay]: realDa
 - A program day with no entry for a week adds nothing to that week. A real day with nothing on it is left out of that week (a rest day). A week nothing defines is not emitted.
 - `plan` throws if the selected programs cannot be combined (see Combining programs), or if a layout misses a day or uses a real day outside 1–7.
 - With no programs selected, the plan has no weeks.
+- Custom exercises are added to the plan after `plan`, by `withCustom` (see Custom exercises).
+
+## Custom exercises
+
+The user can add a few exercises of their own to a training day, on top of what the programs put there: a face pull here, a plank there. They are kept plain on purpose: sets and reps, the same every week, with no weight. Anything that changes from week to week belongs in a program.
+
+- A custom exercise belongs to a **real day**, not to a program day: moving a program day on the board leaves the custom exercises where they are.
+- A real day is **custom** or not. Only a custom day's exercises go in the plan. A day that stops being custom keeps its text, so making it custom again brings its exercises back.
+- **Writing them.** Each real day has a text, one exercise per line: the name, a space, then the sets and reps: `Face pull 3x15`, `Curl 3x8-12`, `Plank 30`.
+  - The sets and reps are `[sets "x"] reps ["-" reps]`, like a block of the DSL with no percent, note or `+`. `sets` defaults to 1, so `Plank 30` is `1x30`. `x` may be `X`, and spaces around `x` and `-` are allowed: `Curl 3 x 10`. A range's top must be above its bottom, and sets and reps are positive integers.
+  - The name is the shortest start of the line that leaves sets and reps after a space, trimmed, and is shown as written: `Curl 3 x 10` is Curl doing 3x10, and `Squat 2 10` is Squat 2 doing 1x10.
+  - Blank lines are skipped. A line that is not a name and sets and reps is an error, `write it like "Face pull 3x15" or "Curl 3x8-12"`, and so is a name already on that day, `"Curl" is already on this day`. Errors name their line, counted from 1 including blank lines.
+  - A line with an error is left out until it is fixed. The other lines still count.
+- `src/custom.ts` owns this: `parseCustom(text)` returns `{ exercises, errors }`, and `withCustom(plan, exercises)` adds the exercises of each real day (`{ [realDay]: CustomExercise[] }`) to a plan.
+
+```js
+/** @typedef {{ name: string, sets: number, reps: number, maxReps?: number }} CustomExercise */  // maxReps as in Block
+/** @typedef {{ line: number, message: string }} CustomError */
+```
+
+**In the plan**
+- In every week of the plan, each custom exercise becomes a line on its real day, after the programs' lines, in the order written: `{ program: "custom", programDay: 0, label: "Face pull", blocks: [{ sets: 3, reps: 15 }] }`. Program ids are numbers, so `custom` is never one.
+- A real day with nothing from the programs that week gets its custom exercises alone, so custom exercises can make a training day. A plan with no weeks gets none.
+- Lifts chosen as `None` are left out before custom exercises are added.
 
 ## Rounding
 
@@ -246,17 +270,23 @@ A weight already on a multiple is unchanged by every strategy, and `smart` does 
 
 Top to bottom: the plan; a row with a **Plan** switch and the **Dark mode** switch; and the configuration. The plan re-renders on every change. There is no page title.
 
-The configuration is a box with the three steps of setting up, as an accordion, and below it, outside the box, the options that are not a step:
+The configuration is a box with the steps of setting up, as an accordion, and below them, at the bottom of the box, the **Rounding** dropdown. Below the box is the share button:
 
 1. **Program Shape**: the **Programs** picker, then the **week layout**.
 2. **Lift Selection**: what each lift is, grouped by program (see below).
-3. **Initial Maxes**: a max per lift that has percentages, across every selected program (see below).
+3. **Custom Exercises**: the text of each custom day (see Custom exercises), shown only when the plan has a custom day.
+4. **Initial Maxes**: a max per lift that has percentages, across every selected program (see below).
 
-Below the box: the **Rounding** dropdown and **Share program with link**.
+Rounding is shown whichever step is open (not in trainee-mode, see below).
+
+- **Export Block** and **New Block** are two buttons in a row below the share button, shown in both modes. Export Block at the left edge and New Block at the right.
+  - Export Block copies the plan with what was recorded as a Markdown table (`blockTable` in `src/export.ts`): a row per planned block, with columns Week, Day (as the plan numbers it), Exercise, Block (`1x9+ (MAX)`), Weight and Done. Weight is the planned weight, or for a block with no percent the weight recorded; Done is the reps recorded for an AMRAP. A column is blank where nothing is recorded. `Table copied` shows between the buttons for two seconds; where copying is not possible, the table shows in a read-only box below, selected.
+  - New Block asks first, in the bar above the plan: `Start a new block? This deletes the reps and weights you recorded. Your setup and maxes stay.` with **Start new block** and **Cancel**. Confirming deletes every recorded AMRAP result and weight, goes back to the first week on a phone, and opens Initial Maxes so the user can set the maxes for the new block. Programs, layouts, lift choices, custom exercises, rounding and maxes are kept.
+- **Trainer-mode and trainee-mode.** The app is in trainer-mode by default, with everything above. In **trainee-mode** the configuration shows only the **Initial Maxes** step, open from the start and not collapsible (its header has no chevron and does nothing when clicked; no step buttons on a phone): the other steps, the Rounding dropdown, the share controls, and the `Custom?` switches on the day headings are gone. The plan is as before. The mode is remembered. Opening a link made in trainee-mode puts the app in it. The way back is secret: toggling the Dark mode switch eight times (dark, light, four times over) within five seconds switches the mode, either way, and leaves the theme as it was.
 
 - The **Plan** switch, on the left of the row, shows and hides the configuration: the box and the options below it together. They are shown on a first visit, and stay as the user left them after that. The plan is always shown.
 - **On a phone the steps page like the weeks** instead of being an accordion: previous and next buttons around the step's name, and only that step's body below, with no headers or summaries. It starts at the first step; which step is shown is not remembered.
-- **The accordion** (wide screens) has one step open at a time: opening one closes the others, and opening the open one closes it. Every step is closed on load; which step is open is not remembered. Each step's header shows its name, and closed it also shows a short summary: the selected programs' names; the chosen names of the primary lifts; and, if some max is missing, how many (`2 not set`), otherwise nothing.
+- **The accordion** (wide screens) has one step open at a time: opening one closes the others, and opening the open one closes it. Every step is closed on load; which step is open is not remembered. Each step's header shows its name, and closed it also shows a short summary: the selected programs' names; the chosen names of the primary lifts; the names of the custom exercises; and, if some max is missing, how many (`2 not set`), otherwise nothing.
 - **Dark mode** is the switch on the right of the same row, so it is there whether the configuration is shown or not. It has no text: its thumb shows a sun, or a moon when dark mode is on, and slides with it. Its accessible name is `Dark mode`. It starts at the system setting. Ticking or unticking it overrides the system. A choice that matches the system is forgotten, so the page follows the system again.
 
 - The **Programs** picker lists one checkbox per id in `programs`, showing the program's name and its number of days. It is a button that shows the selected names and opens the list. Tapping the button again, tapping outside, or Escape closes it.
@@ -278,8 +308,8 @@ Below the box: the **Rounding** dropdown and **Share program with link**.
 - A label with percentages but no front matter entry (e.g. `004_squat_basic.program`) still gets a max row, under its label.
 - By default only primary lifts get a dropdown. Turning on **Show all the options** (above the lift rows) shows a row for every other lift too, after that program's primary lifts, in the same group. The switch appears only when the program has non-primary lifts. Lifts whose row is hidden keep their choice, and the plan always uses every lift's choice. Every max is always editable, whatever is shown in Lift Selection.
 - Choices live in `src/lifts.ts`. A saved choice that is no longer valid for the program falls back to the lift's first option.
-- Everything is remembered in `localStorage` under the key `wo-planner`, and restored on load (`src/settings.ts`): the selected programs (by id), rounding, show all the options, whether the configuration is shown, theme, each program's layout, each program's lift choices, the maxes by lift name, each program's AMRAP results by key, and the selected week on a phone. A saved program that no longer exists is dropped. If the saved programs can no longer be combined (a file changed), each is kept only if it combines with those kept before it, in saved order. If storage is unavailable or holds junk, the app starts empty.
-- **Share program with link** is a button after Rounding, below the box. It makes a link to this page carrying the setup (see Sharing a setup). On a phone that can share, it opens the share sheet. Otherwise it copies the link, and `Link copied` shows beside the button for two seconds; where copying is not possible, the link shows in a read-only box below the button, selected.
+- Everything is remembered in `localStorage` under the key `wo-planner`, and restored on load (`src/settings.ts`): the selected programs (by id), rounding, show all the options, whether the configuration is shown, theme, each program's layout, each program's lift choices, the maxes by lift name, each program's AMRAP results by key, each real day's custom exercises text and whether it is custom, and the selected week on a phone, and trainee-mode. A saved program that no longer exists is dropped. If the saved programs can no longer be combined (a file changed), each is kept only if it combines with those kept before it, in saved order. If storage is unavailable or holds junk, the app starts empty.
+- **Share program with link** is a button below the box, with a **Share in trainee-mode** checkbox beside it. When ticked, the link opens in trainee-mode (see Sharing a setup). The checkbox is not remembered. It makes a link to this page carrying the setup (see Sharing a setup). On a phone that can share, it opens the share sheet. Otherwise it copies the link, and `Link copied` shows beside the button for two seconds; where copying is not possible, the link shows in a read-only box below the button, selected.
 - Saved settings are never migrated. When their shape changes, old data that no longer fits is dropped, and the user starts over for those settings.
 - The plan shows as soon as a program is selected. A lift with no max shows its sets and reps without weights.
 - A block's note is shown in brackets at the end of the block, after the weight: `6x3 60kg (EMOM)`. When the program has a hint for the note, the note is a button with a dashed underline. Clicking or tapping it opens a small tooltip-style box with the hint, below the note or above it when there is no room, with an arrow pointing at it. The box fits its text, wrapping onto more lines when it is long, and never scrolls. It works the same on a mouse and on a touch screen. Tapping the note again, tapping elsewhere, Escape, or scrolling closes it. On an AMRAP the note sits after the AMRAP's button, not inside it.
@@ -287,14 +317,17 @@ Below the box: the **Rounding** dropdown and **Share program with link**.
 - The whole plan is one table. Lift runs down the left, and each week is a column headed `Week 1`, `Week 2`, …. Real days and weeks are in order.
 - Each real day with something on it opens with a full-width heading row, `Day 1`, followed by its lifts. Rest days have no heading, and are not counted: the real days used anywhere in the plan are numbered 1, 2, 3… in order, so real days 1, 3 and 5 show as `Day 1`, `Day 2`, `Day 3`. The numbers are the same in every week, and on a phone, even for a week that skips one of those days. A row is one line of one program day on that real day (program, program day and label), and the Lift cell shows the chosen name, once, not in every cell.
 - On a phone (640px wide or less) the plan shows one week at a time. Above the table, a row reads `‹  Week 2  ›`, and the buttons step to the previous and next week, disabled at the first and last. The table fills the width and has no header row, since the week is named above it. Day headings and lifts are as on a wide screen, with that week's column only. The selected week starts at the first, and is remembered, one for the whole app. A saved week past the end falls back to the last. On wider screens there are no buttons and every week shows.
-- A real day's rows are in training order: program order, then program day, then each program day's lines in order of first appearance across its weeks.
+- A real day's rows are in training order: program order, then program day, then each program day's lines in order of first appearance across its weeks. Custom exercises come last, in the order written.
+- **Custom days.** While the configuration is shown, each day heading has a `Custom?` switch at its right end, flush with the table's edge. Its accessible name is `Custom exercises on Day n`. Turning it on makes the real day custom, opens the Custom Exercises step (pages to it on a phone), and puts the cursor in that day's box. Turning it off leaves the day's custom exercises out of the plan. With the configuration hidden, the switches are not shown.
+- **The Custom Exercises step** has a text box per custom day in the plan, in order. Each is labelled with the day's number as the plan shows it, `Day 2`, and after it, in the muted colour, what the programs put on that day (`Bench 3x Basic Day 2, Deadlift 1x Day 1`), or `Only custom exercises`. An empty box shows the example `Face pull 3x15` and `Plank 3x30` on two lines. Errors are listed below the box, `Line 2: write it like "Face pull 3x15" or "Curl 3x8-12"`, in the error colour. The plan follows the text as it is typed. A custom day not in the plan (no program days and no exercises) has no box, and keeps its text.
 - A cell holds that lift's blocks for that week, one per line: `4x3 160kg` then `3x6 150kg`. They are plain lines, not a nested table.
 - Weights are always kg. Percentages are not shown.
 - A block reads `<sets>x<reps>` (`<sets>x<min>-<max>` for a range), with a `+` for AMRAP, followed by ` <weight>kg` when it has a weight: `5x5 150kg`, `1x9+ 160kg`, `4x12`. A single set is not shortened. An estimate has a `?` straight after the reps: `3x9? 112.5kg`. The `?` goes once the AMRAP's reps are recorded.
 - An AMRAP block is a button that reads like the rest of the text (a dashed underline hints it can be clicked). Clicking it turns its reps into a number box, where the user types the reps they did.
   - Enter or leaving the box records the reps, Escape drops the change, and an empty box forgets the result. The plan re-renders when the box closes, so later weights move when an action runs.
   - Until reps are recorded, the block is greyed out (a faint colour, lighter than the muted text).
-  - A recorded result replaces the target in the text and is bold: `1x8+ 160kg` with 8 in bold. It is in the success colour (green) when the reps reached the target, and in the normal text colour when they did not.
+  - A recorded result replaces the target in the text and is bold: `1x8+ 160kg` with 8 in bold. It is always coloured: the success colour (green) when the reps reached the target, and the accent colour (the highlight colour used elsewhere in the app) when they did not.
+- A block with no percent (`4x12`, and every custom exercise) can have the weight used recorded, but never has to. After its reps it shows a faint `??kg` with a dashed underline: `4x12 ??kg`. Clicking it turns it into a number box (decimals allowed) followed by `kg`. Enter or leaving the box records the weight, Escape drops the change, and an empty box forgets it. A recorded weight reads `4x12 60kg`, with the number bold and in the accent colour. It is stored with the AMRAP results, under the block's key, and has no effect on the rest of the plan. AMRAPs record reps only.
 - A lift with nothing in a week leaves that cell empty.
 - A syntax error in the chosen program is shown in place of the plan, with its line number.
 
@@ -337,23 +370,25 @@ Below the box: the **Rounding** dropdown and **Share program with link**.
 
 ## Sharing a setup
 
-A link carries a setup: the selected programs, their layouts and lift choices, and the rounding. It does not carry maxes, AMRAP results or anything else; whoever opens it keeps their own. Links are made and read by `src/share.ts` (`toLink`, `fromLink`), and nothing leaves the browser.
+A link carries a setup: the selected programs, their layouts and lift choices, the custom exercises, the rounding, and optionally trainee-mode. It does not carry maxes, AMRAP results or anything else; whoever opens it keeps their own. Links are made and read by `src/share.ts` (`toLink`, `fromLink`), and nothing leaves the browser.
 
 The setup is the query string of the page's address:
 
 ```
-?s=1f.001-135-1_.003-6-1&c=Hammer+curl
+?s=1f.001-135-1_.003-6-1&c=Hammer+curl&e1=Face+pull+3x15%0ACurl+3x8-12
 ```
 
 - `s` is the format version (`1`), then the rounding as one letter (`s`mart, `c`losest, `f`loor, ceiling `u`p), left out when it is the default, then each selected program after a `.`.
 - A program is its id, `-`, the real day of each of its days in order (one digit each, 1-7), then `-` and its lift choices, left out when every choice is the default.
 - Lift choices are one character per declared lift, in front matter order: the option's index in base 36 (`0`-`9`, then `a`-`z`), `_` for a custom name, or `*` for none. Trailing `0`s are left out.
 - `c` is repeated, once per `_`, in order: the custom names.
-- The example: Floor rounding; program 001 on real days 1, 3 and 5, its first lift on option 1 and its second a custom name, `Hammer curl`; program 003 on real day 6, its lift on option 1.
+- `t=1` is present when the link opens in trainee-mode, and left out otherwise.
+- `e` and a real day (`e1` to `e7`) holds that day's custom exercises, one per line, written `<name> <sets>x<reps>` (`<sets>x<min>-<max>` for a range). A link carries the custom exercises in the plan: those of custom days, without the lines that have errors, rewritten in that form. A day with none has no `e`. See Custom exercises.
+- The example: Floor rounding; program 001 on real days 1, 3 and 5, its first lift on option 1 and its second a custom name, `Hammer curl`; program 003 on real day 6, its lift on option 1; Face pull 3x15 and Curl 3x8-12 on real day 1.
 
 Opening a link:
 
-- `fromLink` refuses a link with another version (`This link is from another version of the app, and can't be opened.`), one it can't read, or one whose programs are missing, broken, that cannot be combined, or whose layouts don't fit them (`This link can't be opened.`). A choice index the lift doesn't have, or `*` on a lift that can't be none, falls back to the default, as saved choices do. The message shows in a bar above the plan, with an **OK** button.
-- A good link with nothing saved yet (a first visit) is used straight away. Otherwise the bar asks first: `This link has a setup for Bench 3x Basic, Deadlift 1x. Using it replaces your programs, their layout and lift choices, and the rounding.` with **Use it** and **Keep mine**.
-- Using it replaces the selected programs, their layouts and choices, and the rounding, and is saved. If a lift then has no max, the configuration opens on Initial Maxes.
+- `fromLink` refuses a link with another version (`This link is from another version of the app, and can't be opened.`), one it can't read, or one whose programs are missing, broken, that cannot be combined, whose layouts don't fit them, or whose custom exercises have a line with an error (`This link can't be opened.`). Other parameters, `e8` among them, are ignored. A choice index the lift doesn't have, or `*` on a lift that can't be none, falls back to the default, as saved choices do. The message shows in a bar above the plan, with an **OK** button.
+- A good link with nothing saved yet (a first visit) is used straight away. Otherwise the bar asks first: `This link has a setup for Bench 3x Basic, Deadlift 1x. Using it replaces your programs, their layout and lift choices, custom exercises, and the rounding.` with **Use it** and **Keep mine**.
+- Using it replaces the selected programs, their layouts and choices, the custom exercises, and the rounding, and is saved. A link with `t=1` also puts the app in trainee-mode; a link without it leaves the mode as it was. The link's custom days become the only custom days, each with its exercises as the text; the text of every other day is dropped. If a lift then has no max, the configuration opens on Initial Maxes.
 - Either way the query string is removed from the address, so a reload does not ask again.

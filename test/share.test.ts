@@ -22,11 +22,12 @@ const example: Setup = {
     '001': { 'Main Lift': { option: 'OHP' }, 'Accessory 1': { custom: 'Hammer curl' } },
     '003': { Accessory: { option: 'Barbell row' } },
   },
+  exercises: { 1: [{ name: 'Face pull', sets: 3, reps: 15 }, { name: 'Curl', sets: 3, reps: 8, maxReps: 12 }] },
   rounding: 'floor',
 }
 
 test('the example from the spec', () => {
-  assert.equal(toLink(example, programs), 's=1f.001-135-1_.003-6-1&c=Hammer+curl')
+  assert.equal(toLink(example, programs), 's=1f.001-135-1_.003-6-1&c=Hammer+curl&e1=Face+pull+3x15%0ACurl+3x8-12')
 })
 
 test('defaults are left out: closest rounding, first options, trailing zeros', () => {
@@ -34,14 +35,21 @@ test('defaults are left out: closest rounding, first options, trailing zeros', (
     programs: ['001'],
     layouts: { '001': { 1: 1, 2: 2, 3: 3 } },
     choices: { '001': { 'Main Lift': { option: 'Bench Press' } } },
+    exercises: { 2: [] },
     rounding: 'closest',
   }
   assert.equal(toLink(setup, programs), 's=1.001-123')
   assert.equal(toLink({ ...setup, choices: { '001': { 'Accessory 1': { custom: '' } } } }, programs), 's=1.001-123-0_&c=')
 })
 
+test('trainee-mode is a flag in the link, left out when off', () => {
+  assert.equal(toLink({ ...example, trainee: true }, programs), 's=1f.001-135-1_.003-6-1&t=1&c=Hammer+curl&e1=Face+pull+3x15%0ACurl+3x8-12')
+  assert.deepEqual(fromLink(toLink({ ...example, trainee: true }, programs), programs), { ...example, trainee: true })
+  assert.equal('trainee' in (fromLink(toLink(example, programs), programs) as object), false)
+})
+
 test('nothing selected is still a link', () => {
-  assert.equal(toLink({ programs: [], layouts: {}, choices: {}, rounding: 'smart' }, programs), 's=1s')
+  assert.equal(toLink({ programs: [], layouts: {}, choices: {}, exercises: {}, rounding: 'smart' }, programs), 's=1s')
 })
 
 test('a link reads back as the setup it was made from', () => {
@@ -51,6 +59,7 @@ test('a link reads back as the setup it was made from', () => {
     programs: ['001'],
     layouts: { '001': { 1: 1, 2: 2, 3: 3 } },
     choices: { '001': { 'Main Lift': { option: 'Bench Press' }, 'Accessory 1': { option: 'Barbell Curl' } } },
+    exercises: {},
     rounding: 'closest',
   })
 })
@@ -88,7 +97,7 @@ test('links that cannot be opened', () => {
 test('lifts with more than ten options use letters', () => {
   const options = Array.from({ length: 12 }, (_, i) => `L${i}`)
   const many = { '005': parse(lines(`Lift*: ${options.join(', ')}`, '---', 'Day 1: Week 1', 'Lift: 5')) }
-  const setup: Setup = { programs: ['005'], layouts: { '005': { 1: 2 } }, choices: { '005': { Lift: { option: 'L11' } } }, rounding: 'closest' }
+  const setup: Setup = { programs: ['005'], layouts: { '005': { 1: 2 } }, choices: { '005': { Lift: { option: 'L11' } } }, exercises: {}, rounding: 'closest' }
   assert.equal(toLink(setup, many), 's=1.005-2-b')
   assert.deepEqual(fromLink('s=1.005-2-b', many), setup)
 })
@@ -103,13 +112,14 @@ test('1-week programs combine with any length, other lengths do not', () => {
       '001': { 'Main Lift': { option: 'Bench Press' }, 'Accessory 1': { option: 'Barbell Curl' } },
       '004': {},
     },
+    exercises: {},
     rounding: 'closest',
   })
   assert.deepEqual(fromLink('s=1.001-123.005-1', mixed), { error: 'unreadable' })
 })
 
 test('none is written as * and read back, only where a lift can be none', () => {
-  const setup: Setup = { ...example, choices: { '001': { 'Accessory 1': { none: true } }, '003': {} } }
+  const setup: Setup = { ...example, choices: { '001': { 'Accessory 1': { none: true } }, '003': {} }, exercises: {} }
   const link = toLink(setup, programs)
   assert.equal(link, 's=1f.001-135-0*.003-6')
   const back = fromLink(link, programs)
@@ -119,4 +129,22 @@ test('none is written as * and read back, only where a lift can be none', () => 
   const refused = fromLink('s=1.001-123-*', programs)
   assert.ok(!('error' in refused))
   assert.deepEqual(refused.choices['001']['Main Lift'], { option: 'Bench Press' })
+})
+
+test('custom exercises are written tidily, by real day, and read back', () => {
+  const setup: Setup = {
+    ...example,
+    exercises: { 6: [{ name: 'Dips & more?/=', sets: 1, reps: 20 }], 3: [{ name: 'Curl', sets: 2, reps: 10 }] },
+  }
+  const link = toLink(setup, programs)
+  assert.match(link, /&e3=Curl\+2x10&e6=Dips\+%26\+more%3F%2F%3D\+1x20$/)
+  assert.deepEqual(fromLink(link, programs), setup)
+})
+
+test('custom exercises with errors make a link unreadable; empty or unknown days are skipped', () => {
+  assert.deepEqual(fromLink('s=1.001-123&e1=Curl', programs), { error: 'unreadable' })
+  assert.deepEqual(fromLink('s=1.001-123&e1=Curl+3x10%0ACurl+2x5', programs), { error: 'unreadable' })
+  const read = fromLink('s=1.001-123&e2=&e8=Curl+3x10&e0=Curl+3x10', programs)
+  assert.ok(!('error' in read))
+  assert.deepEqual(read.exercises, {})
 })

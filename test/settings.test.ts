@@ -92,12 +92,19 @@ test('whether settings are shown round-trips, and a non-boolean is dropped', () 
   assert.deepEqual(loadSettings(fakeStorage({ 'wo-planner': JSON.stringify({ showSettings: 'no' }) })), {})
 })
 
-test('results round-trip, and junk reps are dropped', () => {
+test('the mode is kept, and junk is dropped', () => {
+  const storage = fakeStorage()
+  saveSettings(storage, { trainee: true })
+  assert.deepEqual(loadSettings(storage), { trainee: true })
+  assert.deepEqual(loadSettings(fakeStorage({ 'wo-planner': JSON.stringify({ trainee: 'yes' }) })), {})
+})
+
+test('results round-trip, and junk values are dropped', () => {
   const storage = fakeStorage()
   saveSettings(storage, { results: { stupid: { '1.1.Main Lift.0': 8 } } })
   assert.deepEqual(loadSettings(storage), { results: { stupid: { '1.1.Main Lift.0': 8 } } })
   const junk = fakeStorage({ 'wo-planner': JSON.stringify({ results: { a: { x: 'many', y: -1, z: 1.5, w: 3 }, b: 7 } }) })
-  assert.deepEqual(loadSettings(junk), { results: { a: { w: 3 } } })
+  assert.deepEqual(loadSettings(junk), { results: { a: { z: 1.5, w: 3 } } })
 })
 
 test('the selected week round-trips, and junk is dropped', () => {
@@ -120,4 +127,11 @@ test('layouts round-trip, and placements off the week are dropped', () => {
 test('settings saved in an older shape are dropped, not migrated', () => {
   const old = fakeStorage({ 'wo-planner': JSON.stringify({ program: 'bench', weeks: { bench: 2 } }) })
   assert.deepEqual(loadSettings(old), {})
+})
+
+test('custom days are kept by real day, junk dropped', () => {
+  const custom = { 1: { on: true, text: 'Curl 3x10' }, 8: { on: true, text: '' }, x: { on: true, text: '' }, 2: { on: 'yes', text: '' }, 3: { on: false, text: 'Dips 3x8' } }
+  const storage = fakeStorage({ 'wo-planner': JSON.stringify({ custom }) })
+  assert.deepEqual(loadSettings(storage), { custom: { 1: { on: true, text: 'Curl 3x10' }, 3: { on: false, text: 'Dips 3x8' } } })
+  assert.deepEqual(loadSettings(fakeStorage({ 'wo-planner': JSON.stringify({ custom: [] }) })), {})
 })

@@ -32,11 +32,11 @@ export interface PlannedBlock extends Omit<Block, 'reps' | 'assign'> {
   /** Reps worked out from a variable whose AMRAP is not recorded yet, so its target stood in. */
   estimate?: true
   weight?: number
-  /** Set on AMRAP blocks: where the user's recorded reps are looked up. */
+  /** Set on AMRAP blocks and on blocks with no percent: where the user's recorded reps or weight are looked up. */
   key?: string
 }
 
-/** Reps the user recorded for AMRAPs, by key. */
+/** Reps the user recorded for AMRAPs, and weights for blocks with no percent, by key. */
 export type Results = Record<string, number>
 
 export interface Lift {
@@ -69,6 +69,12 @@ export interface Program {
   hints?: Record<string, string>
   lifts: Lift[]
   days: ProgramDay[]
+}
+
+/** A real day's custom exercises as the user typed them, and whether they go in the plan. See Custom exercises. */
+export interface CustomDay {
+  on: boolean
+  text: string
 }
 
 /** Program day -> real day (1-7). See Layout in specs/PROGRAM.md. */

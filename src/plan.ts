@@ -72,7 +72,8 @@ export function plan(
             estimate = !from.recorded
           }
           const planned = withWeight({ ...rest, reps, ...(estimate && { estimate: true as const }) }, adjusted, rounding)
-          if (!block.amrap) return planned
+          // A block with no percent has no weight to work out: it carries a key so the user can record the weight used.
+          if (!block.amrap) return block.percent === undefined ? planned.map((part) => ({ ...part, key: resultKey(week, programDay, label, index) })) : planned
 
           const key = resultKey(week, programDay, label, index)
           const done = results[id]?.[key]

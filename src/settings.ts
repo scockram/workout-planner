@@ -4,7 +4,7 @@
 
 import { strategies } from './rounding.ts'
 import { REAL_DAYS } from './layout.ts'
-import type { Choice, Layout, Results, Strategy, Theme } from './types.ts'
+import type { Choice, CustomDay, Layout, Results, Strategy, Theme } from './types.ts'
 
 const KEY = 'wo-planner' // index.html reads the theme from this key before first paint
 
@@ -12,6 +12,7 @@ const KEY = 'wo-planner' // index.html reads the theme from this key before firs
 const themes: Theme[] = ['light', 'dark']
 
 export interface Settings {
+  trainee?: boolean // trainee-mode; trainer-mode when absent
   programs?: string[] // the selected program ids
   fullControl?: boolean
   rounding?: Strategy
@@ -21,7 +22,8 @@ export interface Settings {
   choices?: Record<string, Record<string, Choice>>
   layouts?: Record<string, Layout> // by program id
   week?: number // the week shown on a phone, as a position in the plan
-  results?: Record<string, Results> // AMRAP reps by program id, then by key
+  results?: Record<string, Results> // AMRAP reps and recorded weights by program id, then by key
+  custom?: Record<number, CustomDay> // by real day
 }
 
 export type SettingsStorage = Pick<Storage, 'getItem' | 'setItem'>
@@ -34,6 +36,7 @@ export function loadSettings(storage: SettingsStorage): Settings {
     if (strategies.includes(saved?.rounding)) settings.rounding = saved.rounding
     if (typeof saved?.showSettings === 'boolean') settings.showSettings = saved.showSettings
     if (themes.includes(saved?.theme)) settings.theme = saved.theme
+    if (typeof saved?.trainee === 'boolean') settings.trainee = saved.trainee
     if (typeof saved?.fullControl === 'boolean') settings.fullControl = saved.fullControl
     const maxes = cleanMaxes(saved?.maxes)
     if (maxes) settings.maxes = maxes
@@ -44,6 +47,8 @@ export function loadSettings(storage: SettingsStorage): Settings {
     if (layouts) settings.layouts = layouts
     const results = cleanResults(saved?.results)
     if (results) settings.results = results
+    const custom = cleanCustom(saved?.custom)
+    if (custom) settings.custom = custom
     return settings
   } catch {
     return {}
@@ -87,7 +92,7 @@ function cleanResults(results: unknown): Record<string, Results> | undefined {
   const clean: Record<string, Results> = {}
   for (const [program, byKey] of Object.entries(results)) {
     if (!isObject(byKey)) continue
-    const reps = Object.entries(byKey).filter((entry): entry is [string, number] => Number.isInteger(entry[1]) && (entry[1] as number) >= 0)
+    const reps = Object.entries(byKey).filter((entry): entry is [string, number] => Number.isFinite(entry[1]) && (entry[1] as number) >= 0)
     clean[program] = Object.fromEntries(reps)
   }
   return clean
@@ -104,6 +109,18 @@ function cleanLayouts(layouts: unknown): Record<string, Layout> | undefined {
         /^\d+$/.test(entry[0]) && Number.isInteger(entry[1]) && (entry[1] as number) >= 1 && (entry[1] as number) <= REAL_DAYS,
     )
     clean[program] = Object.fromEntries(placed.map(([day, real]) => [Number(day), real]))
+  }
+  return clean
+}
+
+// Keeps the real days 1-7 whose entry has both fields.
+function cleanCustom(custom: unknown): Record<number, CustomDay> | undefined {
+  if (!isObject(custom)) return undefined
+  const clean: Record<number, CustomDay> = {}
+  for (const [day, entry] of Object.entries(custom)) {
+    const realDay = Number(day)
+    if (!/^\d+$/.test(day) || realDay < 1 || realDay > REAL_DAYS) continue
+    if (isObject(entry) && typeof entry.on === 'boolean' && typeof entry.text === 'string') clean[realDay] = { on: entry.on, text: entry.text }
   }
   return clean
 }
