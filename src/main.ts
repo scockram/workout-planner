@@ -188,8 +188,8 @@ const exportStatus = query<HTMLElement>(app, '#export-status')
 const notice = query<HTMLElement>(app, '#notice')
 const systemDark = matchMedia('(prefers-color-scheme: dark)')
 
-// The CSS follows the system unless color-scheme is set on the root. A choice that matches the system is
-// forgotten, so the page goes back to following the system.
+// The CSS follows the system unless color-scheme is set on the root. Once the switch is used, the choice is
+// kept even when it matches the system, so it can't flip back if the system setting changes or is misreported.
 function applyTheme() {
   document.documentElement.style.colorScheme = state.theme ?? ''
   darkBox.checked = (state.theme ?? (systemDark.matches ? 'dark' : 'light')) === 'dark'
@@ -999,8 +999,7 @@ function countToggle() {
 
 darkBox.addEventListener('change', () => {
   countToggle()
-  const chosen = darkBox.checked ? 'dark' : 'light'
-  state.theme = chosen === (systemDark.matches ? 'dark' : 'light') ? undefined : chosen
+  state.theme = darkBox.checked ? 'dark' : 'light'
   save()
   applyTheme()
 })
